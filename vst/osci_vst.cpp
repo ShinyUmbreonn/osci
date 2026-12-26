@@ -34,12 +34,14 @@ struct Shared {
     std::mutex lock;      // never taken by the audio thread
     std::string state;    // settings, then the drawing
     int version = 0;      // goes up when the host loads a state
+    std::atomic<int> editorW{1100}, editorH{700};
 };
 
-static std::string saveState(Scope& s) {
+static std::string saveState(Scope& s, const Shared& shared) {
     std::ostringstream f;
     f.imbue(std::locale::classic());
     s.st.write(f);
+    f << "editorW " << shared.editorW << "\neditorH " << shared.editorH << '\n';
     s.writeStrokes(f);
     return f.str();
 }
@@ -54,11 +56,17 @@ static void loadState(Scope& s, const std::string& text) {
     s.panel.invalidate();
 }
 
-class Editor : public CPluginView {
+// Resizing from within: some hosts (MuseScore) give the editor a fixed window, but will
+// change it when asked. The drawing thread sees the drag, and the interface thread asks.
+class Editor : public CPluginView
+#ifdef __linux__
+    , public Linux::ITimerHandler
+#endif
+{
 public:
     static constexpr int MinW = 420, MinH = 320;
 
-    explicit Editor(std::shared_ptr<Shared> s) : shared_(std::move(s)) { rect = {0, 0, 1100, 700}; }
+    explicit Editor(std::shared_ptr<Shared> s) : shared_(std::move(s)) { rect = {0, 0, shared_->editorW, shared_->editorH}; }
     ~Editor() override { stop(); }
 
     tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override {
@@ -68,6 +76,8 @@ public:
         if (isPlatformTypeSupported(type) != kResultTrue) return kResultFalse;
         stop();
         window_ = HostWindow::create();
+        window_->tick = [this] { applyDrag(); };
+        wantW_ = wantH_ = 0;
         if (!window_->attach(parent, std::max<int>(1, rect.getWidth()), std::max<int>(1, rect.getHeight()))) {
             window_.reset();
             return kResultFalse;
@@ -90,9 +100,36 @@ public:
     tresult PLUGIN_API onSize(ViewRect* r) override {
         if (!r) return kInvalidArgument;
         rect = *r;
+        shared_->editorW = std::max<int>(MinW, r->getWidth());
+        shared_->editorH = std::max<int>(MinH, r->getHeight());
         if (window_) window_->resize(std::max<int>(1, r->getWidth()), std::max<int>(1, r->getHeight()));
         return kResultTrue;
     }
+    tresult PLUGIN_API setFrame(IPlugFrame* f) override {
+#ifdef __linux__
+        if (loop_) loop_->unregisterTimer(this);
+        loop_ = nullptr;
+        if (f) {
+            Linux::IRunLoop* l = nullptr;
+            if (f->queryInterface(Linux::IRunLoop::iid, reinterpret_cast<void**>(&l)) == kResultOk && l) {
+                loop_ = owned(l);
+                if (l->registerTimer(this, 15) != kResultOk) loop_ = nullptr;
+            }
+        }
+        grip_ = loop_ != nullptr;
+#else
+        grip_ = f != nullptr;
+#endif
+        return CPluginView::setFrame(f);
+    }
+#ifdef __linux__
+    void PLUGIN_API onTimer() override { applyDrag(); }
+    DELEGATE_REFCOUNT(CPluginView)
+    tresult PLUGIN_API queryInterface(const TUID id, void** obj) override {
+        QUERY_INTERFACE(id, obj, Linux::ITimerHandler::iid, Linux::ITimerHandler)
+        return CPluginView::queryInterface(id, obj);
+    }
+#endif
     tresult PLUGIN_API canResize() override { return kResultTrue; }
     tresult PLUGIN_API checkSizeConstraint(ViewRect* r) override {
         r->right = r->left + std::max<int>(MinW, r->getWidth());
@@ -105,6 +142,33 @@ private:
     std::atomic<bool> quit_{false};
     std::unique_ptr<HostWindow> window_;
     std::thread thread_;
+    std::atomic<bool> grip_{false};             // the host can be asked for another size
+    std::atomic<int> wantW_{0}, wantH_{0};      // the size being dragged to, in window pixels
+#ifdef __linux__
+    IPtr<Linux::IRunLoop> loop_;
+#endif
+
+    void applyDrag() {  // interface thread
+        const int w = wantW_.exchange(0), h = wantH_.exchange(0);
+        if (!w || !h || !plugFrame || !window_) return;
+        const double unit = window_->pixelsPerUnit();
+        ViewRect r(0, 0, int(w / unit + .5), int(h / unit + .5));
+        checkSizeConstraint(&r);
+        if (r.getWidth() != rect.getWidth() || r.getHeight() != rect.getHeight()) plugFrame->resizeView(this, &r);
+    }
+
+    static int dot(int h) { return std::max(2, h / 350); }
+    static void drawGrip(int w, int unit) {  // dots along the corner
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glEnable(GL_SCISSOR_TEST);
+        glClearColor(.56f, .72f, .78f, 1);
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3 - i; k++) {
+                glScissor(w - (2 * i + 2) * unit, (2 * k + 1) * unit, unit, unit);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+        glDisable(GL_SCISSOR_TEST);
+    }
 
     void stop() {
         quit_ = true;
@@ -134,7 +198,9 @@ private:
         std::vector<WinEvent> events;
         int version = -1, fpsN = 0;
         float mx = 0, my = 0;
-        bool crosshair = false;
+        bool crosshair = false, resizing = false;
+        float grabX = 0, grabY = 0;
+        int w = 1, h = 1;
         double last = seconds(), fpsT = last, saveT = last;
         while (!quit_) {
             {
@@ -149,6 +215,17 @@ private:
             for (const WinEvent& e : events) {
                 const float dy = e.y - my;
                 if (e.kind != WinEvent::Wheel) mx = e.x, my = e.y;
+                if (e.kind == WinEvent::Down && grip_ && e.x > float(w - 9 * dot(h)) && e.y > float(h - 9 * dot(h))) {
+                    resizing = true;
+                    grabX = float(w) - e.x;
+                    grabY = float(h) - e.y;
+                    continue;
+                }
+                if (resizing) {
+                    if (e.kind == WinEvent::Up) resizing = false;
+                    else if (e.kind == WinEvent::Move) wantW_ = std::max(1, int(e.x + grabX)), wantH_ = std::max(1, int(e.y + grabY));
+                    continue;
+                }
                 switch (e.kind) {
                 case WinEvent::Wheel: scope.wheel(e.x, e.y, e.d, e.fine); break;
                 case WinEvent::Right: scope.down(e.x, e.y, 1, true); break;
@@ -159,7 +236,6 @@ private:
                 case WinEvent::Move: scope.move(e.x, e.y, dy, e.fine); break;
                 }
             }
-            int w, h;
             win.startFrame();
             win.size(w, h);
             scope.layout(w, h);
@@ -174,6 +250,7 @@ private:
             else tap.read(shared_->ring.data(), Shared::Cap, shared_->w.load(std::memory_order_acquire), shared_->block, rate, dt, in);
             scope.step(in, rate, dt);
             scope.draw(0, false);
+            if (grip_) drawGrip(w, dot(h));
             win.swap();
 
             fpsN++;
@@ -196,7 +273,7 @@ private:
     }
 
     void publish(Scope& s, int version) {
-        std::string text = saveState(s);
+        std::string text = saveState(s, *shared_);
         std::lock_guard g(shared_->lock);
         if (version == shared_->version) shared_->state = std::move(text);  // else the host just loaded a newer one
     }
@@ -259,6 +336,14 @@ public:
         while (text.size() < (64u << 20) && s->read(buf, sizeof buf, &n) == kResultOk && n > 0) text.append(buf, size_t(n));
         if (text.empty()) return kResultFalse;
         std::lock_guard g(shared_->lock);
+        std::istringstream f(text);
+        std::string k;
+        double v;
+        while (f >> k >> v) {  // settings, up to the drawing
+            if (k == "strokes") break;
+            if (k == "editorW" && v >= Editor::MinW && v < 16384) shared_->editorW = int(v);
+            if (k == "editorH" && v >= Editor::MinH && v < 16384) shared_->editorH = int(v);
+        }
         shared_->state = std::move(text);
         shared_->version++;
         return kResultOk;

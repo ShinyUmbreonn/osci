@@ -58,6 +58,7 @@ class Win32Window : public HostWindow {
             return 0;
         }
         case WM_SETCURSOR: SetCursor(LoadCursor(nullptr, me->cross_ ? IDC_CROSS : IDC_ARROW)); return TRUE;
+        case WM_TIMER: if (me->tick) me->tick(); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: ValidateRect(h, nullptr); return 0;
         }
@@ -77,6 +78,7 @@ public:
                                0, 0, w, h, static_cast<HWND>(parent), nullptr, module(), nullptr);
         if (!win_) return false;
         SetWindowLongPtrW(win_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        SetTimer(win_, 1, 15, nullptr);
         dc_ = GetDC(win_);
         PIXELFORMATDESCRIPTOR f{};
         f.nSize = sizeof f;
@@ -93,6 +95,7 @@ public:
     }
     void detach() override {
         if (!IsWindow(win_)) return;  // the host destroyed the parent first
+        KillTimer(win_, 1);
         SetWindowLongPtrW(win_, GWLP_USERDATA, 0);
         ReleaseDC(win_, dc_);
         DestroyWindow(win_);

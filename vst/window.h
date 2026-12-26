@@ -2,6 +2,7 @@
 // attach, resize and detach are called on the host's interface thread, everything else
 // on the editor's drawing thread.
 #pragma once
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -18,8 +19,10 @@ public:
     static std::unique_ptr<HostWindow> create();
     static const char* type();                       // the VST3 name of the parent's kind
     virtual ~HostWindow() = default;
+    std::function<void()> tick;                      // called often on the interface thread; not on Linux
     virtual bool attach(void* parent, int w, int h) = 0;
     virtual void resize(int w, int h) = 0;           // in the host's units
+    virtual double pixelsPerUnit() { return 1; }     // Macs count in points
     virtual void detach() = 0;                       // after end()
 
     virtual void begin() = 0;                        // makes the GL context current, or throws

@@ -28,6 +28,40 @@ using Factory = IPluginFactory*(PLUGIN_API*)();
 
 static int fails = 0;
 static void check(bool ok, const char* what) { printf("%s  %s\n", ok ? "ok  " : "FAIL", what); fflush(stdout); fails += !ok; }
+// Like MuseScore: the window is fixed, and changes only when the plug-in asks for it.
+class Frame : public IPlugFrame
+#ifdef __linux__
+    , public Linux::IRunLoop
+#endif
+{
+public:
+    int asked = 0;
+    tresult PLUGIN_API resizeView(IPlugView* v, ViewRect* r) override {
+        asked++;
+        v->checkSizeConstraint(r);
+        return v->onSize(r);
+    }
+#ifdef __linux__
+    Linux::ITimerHandler* timer = nullptr;
+    tresult PLUGIN_API registerEventHandler(Linux::IEventHandler*, Linux::FileDescriptor) override { return kResultFalse; }
+    tresult PLUGIN_API unregisterEventHandler(Linux::IEventHandler*) override { return kResultFalse; }
+    tresult PLUGIN_API registerTimer(Linux::ITimerHandler* h, Linux::TimerInterval) override { timer = h; return kResultOk; }
+    tresult PLUGIN_API unregisterTimer(Linux::ITimerHandler*) override { timer = nullptr; return kResultOk; }
+#endif
+    tresult PLUGIN_API queryInterface(const TUID id, void** obj) override {
+        QUERY_INTERFACE(id, obj, FUnknown::iid, IPlugFrame)
+        QUERY_INTERFACE(id, obj, IPlugFrame::iid, IPlugFrame)
+#ifdef __linux__
+        QUERY_INTERFACE(id, obj, Linux::IRunLoop::iid, Linux::IRunLoop)
+#endif
+        *obj = nullptr;
+        return kNoInterface;
+    }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+};
+static Frame frame;
+enum Mouse { Press, Drag, Release };
 static std::string stateOf(IComponent* c) {
     MemoryStream m;
     c->getState(&m);
@@ -52,10 +86,9 @@ static void pump(double s) {
         Sleep(5);
     }
 }
-static void click(int x, int y) {
-    HWND c = GetWindow(win, GW_CHILD);
-    PostMessageW(c, WM_LBUTTONDOWN, 0, MAKELPARAM(x, y));
-    PostMessageW(c, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+static void mouse(Mouse m, int x, int y) {
+    static const UINT msg[] = {WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP};
+    PostMessageW(GetWindow(win, GW_CHILD), msg[m], 0, MAKELPARAM(x, y));
 }
 static const char* kType = kPlatformTypeHWND;
 #elif defined(__linux__)
@@ -69,23 +102,26 @@ static void* open(int w, int h) {
     XSync(dpy, False);
     return reinterpret_cast<void*>(win);
 }
-static void pump(double s) { usleep(useconds_t(s * 1e6)); }
-static void click(int x, int y) {
+static void pump(double s) {
+    for (int i = 0; i < int(s * 100); i++) {
+        usleep(10000);
+        if (frame.timer) frame.timer->onTimer();
+    }
+}
+static void mouse(Mouse m, int x, int y) {
     ::Window root, parent, *c = nullptr;
     unsigned n = 0;
     XQueryTree(dpy, win, &root, &parent, &c, &n);
     if (!n) return;
-    for (int t : {ButtonPress, ButtonRelease}) {
-        XEvent e{};
-        e.xbutton.type = t;
-        e.xbutton.display = dpy;
-        e.xbutton.window = c[0];
-        e.xbutton.root = root;
-        e.xbutton.time = 1000;
-        e.xbutton.x = x; e.xbutton.y = y;
-        e.xbutton.button = 1;
-        XSendEvent(dpy, c[0], False, 0, &e);
-    }
+    XEvent e{};  // button and motion events agree on these fields
+    e.xbutton.type = m == Press ? ButtonPress : m == Release ? ButtonRelease : MotionNotify;
+    e.xbutton.display = dpy;
+    e.xbutton.window = c[0];
+    e.xbutton.root = root;
+    e.xbutton.time = 1000;
+    e.xbutton.x = x; e.xbutton.y = y;
+    if (m != Drag) e.xbutton.button = 1;
+    XSendEvent(dpy, c[0], False, 0, &e);
     XFlush(dpy);
     XFree(c);
 }
@@ -100,17 +136,17 @@ static void* open(int w, int h) {
     return (__bridge void*)win.contentView;
 }
 static void pump(double s) { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; }
-static void click(int x, int y) {
+static void mouse(Mouse m, int x, int y) {
+    static const NSEventType type[] = {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp};
     NSView* v = win.contentView.subviews.firstObject;
-    NSPoint p = [v convertPoint:NSMakePoint(x, y) toView:nil];
-    for (NSEventType t : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
-        NSEvent* e = [NSEvent mouseEventWithType:t location:p modifierFlags:0 timestamp:0 windowNumber:win.windowNumber context:nil
-                                     eventNumber:0 clickCount:1 pressure:1];
-        t == NSEventTypeLeftMouseDown ? [v mouseDown:e] : [v mouseUp:e];
-    }
+    NSEvent* e = [NSEvent mouseEventWithType:type[m] location:[v convertPoint:NSMakePoint(x, y) toView:nil] modifierFlags:0 timestamp:0
+                                windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    m == Press ? [v mouseDown:e] : m == Drag ? [v mouseDragged:e] : [v mouseUp:e];
 }
 static const char* kType = kPlatformTypeNSView;
 #endif
+
+static void click(int x, int y) { mouse(Press, x, y); mouse(Release, x, y); }
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
@@ -179,6 +215,7 @@ int main(int argc, char** argv) {
         check(v && v->isPlatformTypeSupported(kType) == kResultTrue, "has an editor");
         ViewRect r(0, 0, 1100, 700);
         v->onSize(&r);
+        v->setFrame(&frame);
         check(v->attached(parent, kType) == kResultOk, "opens its window");
         const bool before = stateOf(c).find("invX 1") != std::string::npos;
         // X INV: second of six buttons in the row under AXES, on a 300 x 828 panel at the right edge
@@ -191,12 +228,22 @@ int main(int argc, char** argv) {
             changed = (stateOf(c).find("invX 1") != std::string::npos) != before;
         }
         check(changed, "draws, and a click arrives");
-        ViewRect z(0, 0, 800, 560);
-        v->onSize(&z);
+        mouse(Press, 1096, 696);
+        for (int d = 10; d <= 200; d += 10) { mouse(Drag, 1096 - d, 696 - d); pump(.02); }
+        mouse(Release, 896, 496);
+        ViewRect now;
+        for (int i = 0; i < 120 && now.getWidth() != 900; i++) { pump(.25); v->getSize(&now); }
+        check(frame.asked > 0 && now.getWidth() == 900 && now.getHeight() == 500, "dragging the corner resizes it");
         pump(argc > 2 ? std::stod(argv[2]) : .5);
+        v->setFrame(nullptr);
         v->removed();
         v->release();
         check(true, "closes");
+        IPlugView* again = k->createView(ViewType::kEditor);
+        ViewRect size;
+        again->getSize(&size);
+        again->release();
+        check(size.getWidth() == 900 && size.getHeight() == 500 && stateOf(c).find("editorW 900") != std::string::npos, "remembers its size");
     }
     quit = true;
     audio.join();

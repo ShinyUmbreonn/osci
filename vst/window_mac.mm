@@ -56,6 +56,7 @@
 class MacWindow : public HostWindow {
     OsciEditorView2026* view_ = nil;
     NSOpenGLContext* ctx_ = nil;
+    NSTimer* timer_ = nil;
     std::atomic<int> w_{1}, h_{1};
 
     void measure() {
@@ -81,6 +82,8 @@ public:
         [ctx_ setView:view_];
         [ctx_ update];
         measure();
+        timer_ = [NSTimer timerWithTimeInterval:.015 repeats:YES block:^(NSTimer*) { if (tick) tick(); }];
+        [[NSRunLoop mainRunLoop] addTimer:timer_ forMode:NSRunLoopCommonModes];  // also while a mouse button is down
         return true;
     }
     void resize(int w, int h) override {
@@ -90,7 +93,10 @@ public:
         measure();
         CGLUnlockContext(ctx_.CGLContextObj);
     }
+    double pixelsPerUnit() override { return view_.window ? view_.window.backingScaleFactor : 1; }
     void detach() override {
+        [timer_ invalidate];
+        timer_ = nil;
         view_->post = nullptr;
         [ctx_ clearDrawable];
         [view_ removeFromSuperview];
