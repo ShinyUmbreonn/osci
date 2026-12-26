@@ -22,6 +22,9 @@ find_package(SDL3 CONFIG REQUIRED)
 find_package(SndFile CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAIRO REQUIRED cairo)
+if(APPLE)  # CMake drops repeated words, which breaks up "-framework X" pairs; named below instead
+  list(FILTER CAIRO_STATIC_LDFLAGS INCLUDE REGEX "^-[lL]")
+endif()
 find_path(MINIAUDIO_DIR miniaudio.h REQUIRED)
 
 add_library(core STATIC src/tap.cpp src/crt.cpp src/panel.cpp src/platform.cpp src/recorder.cpp src/scope.cpp
@@ -35,7 +38,7 @@ if(WIN32)
   add_link_options(-static)
   string(APPEND CMAKE_CXX_STANDARD_LIBRARIES " -Wl,-Bstatic")  # FLAC ends with -Bdynamic
 else()
-  target_link_libraries(core PUBLIC "-framework OpenGL" "-framework Cocoa")
+  target_link_libraries(core PUBLIC "-framework OpenGL" "-framework Cocoa" "-framework ApplicationServices" "-framework CoreFoundation")
 endif()
 
 # --- application

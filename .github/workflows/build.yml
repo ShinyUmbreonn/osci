@@ -77,6 +77,8 @@ jobs:
           done
       - uses: actions/checkout@v4
       - *deps
+      - uses: actions/cache/restore@v4
+        with: { path: ~/.cache/vcpkg, key: "mac-${{ github.run_id }}", restore-keys: mac- }
       - run: |
           for a in arm64:arm64 x64:x86_64; do
             t=${a%:*}
@@ -85,6 +87,9 @@ jobs:
               -DVCPKG_OVERLAY_TRIPLETS="$PWD/port/triplets" -DVST3_SDK="$VST3_SDK"
             cmake --build build/$t
           done
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: ~/.cache/vcpkg, key: "mac-${{ github.run_id }}" }
       - name: one build for both kinds of Mac
         run: |
           mkdir -p out/osci
