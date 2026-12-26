@@ -1,7 +1,8 @@
 #!/bin/sh
 # The licences of everything linked into the builds. $1: installed vcpkg packages, $2: VST3 SDK
-echo "osci is built with the libraries below. Its source and build scripts, with which you can"
-echo "rebuild it against changed versions of them: https://github.com/ShinyUmbreonn/osci"
+echo "osci is free software under the GNU General Public License, version 3 (see LICENSE.txt)."
+echo "Source and build scripts: https://github.com/ShinyUmbreonn/osci"
+echo "It is built with the libraries below, which have their own licences."
 for f in "$1"/share/*/copyright; do
   n=$(basename "$(dirname "$f")")
   case $n in vcpkg-*|pthread*|dirent) continue;; esac

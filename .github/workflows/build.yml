@@ -33,7 +33,8 @@ jobs:
       - run: |
           mkdir -p out/osci
           cp -r build/win/osci.exe build/win/vst3/osci.vst3 out/osci/
-          sh port/licenses.sh build/win/vcpkg_installed/osci-windows "$VST3_SDK" > out/osci/LICENSES.txt
+          sh port/licenses.sh build/win/vcpkg_installed/osci-windows "$VST3_SDK" > out/osci/LIBRARIES.txt
+          cp LICENSE out/osci/LICENSE.txt
           cd out && zip -qr osci-windows.zip osci && cp ../build/win/host_test.exe .
       - uses: actions/upload-artifact@v4
         with: { name: osci-windows, path: "out/*.zip" }
@@ -83,7 +84,8 @@ jobs:
           lipo -create build/arm64/vst3/osci.vst3/Contents/MacOS/osci build/x64/vst3/osci.vst3/Contents/MacOS/osci -output out/osci/osci.vst3/Contents/MacOS/osci
           printf 'BNDL????' > out/osci/osci.vst3/Contents/PkgInfo
           for b in osci.app osci.vst3; do strip -x out/osci/$b/Contents/MacOS/osci; codesign --force -s - out/osci/$b; codesign --verify --strict out/osci/$b; done
-          sh port/licenses.sh build/arm64/vcpkg_installed/osci-mac-arm64 "$VST3_SDK" > out/osci/LICENSES.txt
+          sh port/licenses.sh build/arm64/vcpkg_installed/osci-mac-arm64 "$VST3_SDK" > out/osci/LIBRARIES.txt
+          cp LICENSE out/osci/LICENSE.txt
           file out/osci/*/Contents/MacOS/osci; otool -L out/osci/*/Contents/MacOS/osci
           ditto -c -k --keepParent out/osci out/osci-macos.zip
       - uses: actions/upload-artifact@v4
