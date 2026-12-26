@@ -137,18 +137,23 @@ int main(int argc, char** argv) {
         ViewRect r(0, 0, 1100, 700);
         v->onSize(&r);
         check(v->attached(parent, kType) == kResultOk, "opens its window");
-        pump(2);
         const bool before = stateOf(c).find("invX 1") != std::string::npos;
         // X INV: second of six buttons in the row under AXES, on a 300 x 828 panel at the right edge
         const double u = 700 / 828.;
+        pump(1);
         click(int(1100 - 300 * u + (14 + 272 * 1.5 / 6) * u), int(267 * u));
-        pump(1.5);
-        check((stateOf(c).find("invX 1") != std::string::npos) != before, "draws, and a click arrives");
+        bool changed = false;
+        for (int i = 0; i < 120 && !changed; i++) {  // drawing without a graphics card takes its time
+            pump(.25);
+            changed = (stateOf(c).find("invX 1") != std::string::npos) != before;
+        }
+        check(changed, "draws, and a click arrives");
         ViewRect z(0, 0, 800, 560);
         v->onSize(&z);
         pump(argc > 2 ? atof(argv[2]) : .5);
         v->removed();
         v->release();
+        check(true, "closes");
     }
     quit = true;
     audio.join();

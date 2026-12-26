@@ -24,6 +24,7 @@ public:
 
     virtual void begin() = 0;                        // makes the GL context current, or throws
     virtual void end() = 0;
+    virtual void startFrame() {}                     // from here to swap() the size holds still
     virtual void swap() = 0;
     virtual void size(int& w, int& h) = 0;           // pixels
     virtual void events(std::vector<WinEvent>& out) = 0;

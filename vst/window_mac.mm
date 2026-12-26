@@ -79,6 +79,7 @@ public:
         view_.wantsBestResolutionOpenGLSurface = YES;
         [(__bridge NSView*)parent addSubview:view_];
         [ctx_ setView:view_];
+        [ctx_ update];
         measure();
         return true;
     }
@@ -98,15 +99,18 @@ public:
     }
 
     void begin() override {
+        @autoreleasepool {
         [ctx_ makeCurrentContext];
         GLint one = 1;
         [ctx_ setValues:&one forParameter:NSOpenGLContextParameterSwapInterval];
+        }
     }
     void end() override { [NSOpenGLContext clearCurrentContext]; }
+    // The main thread must not update the context while a frame is being drawn.
+    void startFrame() override { CGLLockContext(CGLGetCurrentContext()); }
     void swap() override {
-        CGLLockContext(ctx_.CGLContextObj);
-        [ctx_ flushBuffer];
-        CGLUnlockContext(ctx_.CGLContextObj);
+        @autoreleasepool { [ctx_ flushBuffer]; }
+        CGLUnlockContext(CGLGetCurrentContext());
     }
     void size(int& w, int& h) override { w = w_; h = h_; }
     void events(std::vector<WinEvent>& out) override { take(out); }

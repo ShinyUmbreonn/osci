@@ -107,7 +107,8 @@ jobs:
       - name: try it
         run: |
           out/osci/osci.app/Contents/MacOS/osci --fresh --pattern 1 --size 1000x660 --shot shot-macos.png
-          build/$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)/host_test "$PWD/out/osci/osci.vst3"
+          t=build/$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)/host_test
+          $t "$PWD/out/osci/osci.vst3" || { lldb -b -o run -k "thread backtrace all" -k quit -- $t "$PWD/out/osci/osci.vst3"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shot-macos, path: shot-macos.png }

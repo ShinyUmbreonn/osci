@@ -159,6 +159,7 @@ private:
                 }
             }
             int w, h;
+            win.startFrame();
             win.size(w, h);
             scope.layout(w, h);
             if (bool c = scope.drawMode() && scope.overTube(mx); c != crosshair) crosshair = c, win.crosshair(c);
