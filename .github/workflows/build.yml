@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 env:
   VCPKG_COMMIT: 41536654189961b6bf8ff603207f7efc2cf98ca3
   VST3_COMMIT: 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
@@ -65,7 +68,13 @@ jobs:
   macos:
     runs-on: macos-15-intel   # the Apple silicon ones are often all taken
     steps:
-      - run: brew install ninja nasm pkgconf autoconf autoconf-archive automake libtool meson
+      - name: tools (only what is missing, Homebrew compiles much of it on Intel)
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          pipx install ninja || true
+          for t in ninja:ninja nasm:nasm pkg-config:pkgconf autoconf:autoconf automake:automake glibtoolize:libtool; do
+            command -v ${t%:*} || time brew install ${t#*:}
+          done
       - uses: actions/checkout@v4
       - *deps
       - run: |
