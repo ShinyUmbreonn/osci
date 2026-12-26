@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=osci
+GenericName=XY Oscilloscope
+Comment=Live XY oscilloscope with a simulated cathode-ray tube
+Exec=@BIN@ %F
+Icon=osci
+Terminal=false
+MimeType=audio/flac;audio/x-flac;audio/x-wav;audio/wav;audio/vnd.wave;audio/x-aiff;audio/ogg;audio/mpeg;
+Categories=AudioVideo;Audio;
+Keywords=oscilloscope;scope;xy;lissajous;crt;phosphor;
+StartupWMClass=osci

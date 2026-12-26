@@ -1,0 +1,37 @@
+// The plug-in's own window inside the host's: one implementation per system.
+// attach, resize and detach are called on the host's interface thread, everything else
+// on the editor's drawing thread.
+#pragma once
+#include <memory>
+#include <mutex>
+#include <vector>
+
+struct WinEvent {
+    enum Kind { Down, Right, Up, Move, Wheel } kind;
+    float x, y;       // pixels from the top left
+    float d = 0;      // wheel steps
+    bool fine = false, twice = false;
+};
+
+class HostWindow {
+public:
+    static std::unique_ptr<HostWindow> create();
+    static const char* type();                       // the VST3 name of the parent's kind
+    virtual ~HostWindow() = default;
+    virtual bool attach(void* parent, int w, int h) = 0;
+    virtual void resize(int w, int h) = 0;           // in the host's units
+    virtual void detach() = 0;                       // after end()
+
+    virtual void begin() = 0;                        // makes the GL context current, or throws
+    virtual void end() = 0;
+    virtual void swap() = 0;
+    virtual void size(int& w, int& h) = 0;           // pixels
+    virtual void events(std::vector<WinEvent>& out) = 0;
+    virtual void crosshair(bool on) = 0;
+
+protected:
+    std::mutex lock_;
+    std::vector<WinEvent> queue_;
+    void post(const WinEvent& e) { std::lock_guard g(lock_); queue_.push_back(e); }
+    void take(std::vector<WinEvent>& out) { std::lock_guard g(lock_); out.clear(); out.swap(queue_); }
+};

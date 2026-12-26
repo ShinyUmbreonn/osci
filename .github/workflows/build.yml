@@ -1,0 +1,110 @@
+# Experimental Windows and macOS builds. A tag v* also puts them up as a pre-release.
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  VCPKG_COMMIT: 41536654189961b6bf8ff603207f7efc2cf98ca3
+  VST3_COMMIT: 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel mingw-w64-gcc cmake ninja git curl zip unzip tar nasm yasm python meson
+      - uses: actions/checkout@v4
+      - &deps
+        name: get vcpkg and the VST3 SDK
+        run: |
+          mkdir -p "$HOME/dep" && cd "$HOME/dep"
+          git init -q vcpkg && git -C vcpkg fetch -q --depth 1 https://github.com/microsoft/vcpkg $VCPKG_COMMIT && git -C vcpkg checkout -q FETCH_HEAD
+          ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          git clone -q https://github.com/steinbergmedia/vst3sdk vst3sdk && git -C vst3sdk checkout -q $VST3_COMMIT
+          git -C vst3sdk submodule update --init --depth 1 base pluginterfaces public.sdk
+          echo "VCPKG=$HOME/dep/vcpkg" >> "$GITHUB_ENV"
+          echo "VCPKG_ROOT=$HOME/dep/vcpkg" >> "$GITHUB_ENV"
+          echo "VST3_SDK=$HOME/dep/vst3sdk" >> "$GITHUB_ENV"
+      - run: sh port/build-windows.sh
+      - run: |
+          mkdir -p out/osci
+          cp -r build/win/osci.exe build/win/vst3/osci.vst3 out/osci/
+          sh port/licenses.sh build/win/vcpkg_installed/osci-windows "$VST3_SDK" > out/osci/LICENSES.txt
+          cd out && zip -qr osci-windows.zip osci && cp ../build/win/host_test.exe .
+      - uses: actions/upload-artifact@v4
+        with: { name: osci-windows, path: "out/*.zip" }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-test, path: out/host_test.exe }
+
+  windows-try:   # on real Windows, with a software OpenGL since these machines have no graphics card
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          7z x -y osci-windows.zip > /dev/null
+          gh release download 25.0.7 -R pal1000/mesa-dist-win -p "mesa3d-25.0.7-release-msvc.7z"
+          7z x -y mesa3d-*.7z -omesa > /dev/null
+          cp mesa/x64/*.dll . && cp mesa/x64/*.dll osci/
+          export GALLIUM_DRIVER=llvmpipe
+          ./osci/osci.exe --fresh --pattern 1 --size 1000x660 --shot shot-windows.png
+          ls -la shot-windows.png
+          ./host_test.exe 'osci\osci.vst3\Contents\x86_64-win\osci.vst3'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shot-windows, path: shot-windows.png }
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - run: brew install ninja nasm pkgconf autoconf autoconf-archive automake libtool meson
+      - uses: actions/checkout@v4
+      - *deps
+      - run: |
+          for a in arm64:arm64 x64:x86_64; do
+            t=${a%:*}
+            cmake -S . -B build/$t -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=${a#*:} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=osci-mac-$t \
+              -DVCPKG_OVERLAY_TRIPLETS="$PWD/port/triplets" -DVST3_SDK="$VST3_SDK"
+            cmake --build build/$t
+          done
+      - name: one build for both kinds of Mac
+        run: |
+          mkdir -p out/osci
+          cp -R build/arm64/osci.app build/arm64/vst3/osci.vst3 out/osci/
+          lipo -create build/arm64/osci.app/Contents/MacOS/osci build/x64/osci.app/Contents/MacOS/osci -output out/osci/osci.app/Contents/MacOS/osci
+          lipo -create build/arm64/vst3/osci.vst3/Contents/MacOS/osci build/x64/vst3/osci.vst3/Contents/MacOS/osci -output out/osci/osci.vst3/Contents/MacOS/osci
+          printf 'BNDL????' > out/osci/osci.vst3/Contents/PkgInfo
+          for b in osci.app osci.vst3; do strip -x out/osci/$b/Contents/MacOS/osci; codesign --force -s - out/osci/$b; codesign --verify --strict out/osci/$b; done
+          sh port/licenses.sh build/arm64/vcpkg_installed/osci-mac-arm64 "$VST3_SDK" > out/osci/LICENSES.txt
+          file out/osci/*/Contents/MacOS/osci; otool -L out/osci/*/Contents/MacOS/osci
+          ditto -c -k --keepParent out/osci out/osci-macos.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: osci-macos, path: "out/*.zip" }
+      - name: try it
+        run: |
+          out/osci/osci.app/Contents/MacOS/osci --fresh --pattern 1 --size 1000x660 --shot shot-macos.png
+          build/arm64/host_test "$PWD/out/osci/osci.vst3"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shot-macos, path: shot-macos.png }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, windows-try, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: osci-*, merge-multiple: true }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" osci-windows.zip osci-macos.zip --prerelease --title "osci ${GITHUB_REF_NAME#v} (experimental)" --notes-file port/release-notes.md

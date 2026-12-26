@@ -1,0 +1,390 @@
+// osci - live XY oscilloscope
+#include "audio.h"
+#include "player.h"
+#include "scope.h"
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace fs = std::filesystem;
+
+static void usage() {
+    puts("osci - live XY oscilloscope\n\n"
+         "  osci [options] [audio files]\n"
+         "    --source monitor|mic|test   input (default: what's playing)\n"
+         "    --start SECONDS             where to begin in the first file\n"
+         "    --target NAME               capture (or play files to) one PipeWire node (elsewhere: part of a device name)\n"
+         "    --pattern N                 test pattern 1-6 (implies --source test)\n"
+         "    --sound                     play the test pattern through the speakers too\n"
+         "    --set NAME=VALUE            override a setting, names as in the settings file\n"
+         "    --fresh                     ignore saved settings, and leave them alone\n"
+         "    --5103n                     look of a Tektronix 5103N\n"
+         "    --fullscreen\n"
+         "    --shot FILE.png             render offscreen for --seconds N (default 1), save, exit\n"
+         "    --size WxH                  window or shot size\n"
+         "    --fps N                     frame rate used by --shot (default 120)\n\n"
+         "  Tab panel   F fullscreen   Space hold   P photo   R record video   W wave / XY   V 3D (experimental)   E erase   K keep (storage screen)   G phosphor   T tube\n"
+         "  S source    1-5 test patterns   D draw on the screen   Z undo stroke   J show lines joining strokes   M hear test pattern   6 Tek 5103N look   A fit   X/Y invert   arrows gain, intensity (Shift: brightness)   0 reset   Ctrl+Q quit\n"
+         "  O open files   [ ] seek 5 s   N / B next, previous file   click the bar under the tube to seek\n"
+         "  Plays FLAC, WAV, AIFF, OGG, Opus and MP3; files can also be dropped on the window.");
+}
+
+int main(int argc, char** argv) {
+    Scope scope;  // outlives the player, whose thread may be using its generator
+    Settings& st = scope.st;
+    Panel& panel = scope.panel;
+    bool& hold = scope.hold;
+    std::string target, shot, setErr;
+    std::vector<std::string> sets;
+    std::vector<std::string> files;
+    double startAt = 0;
+    double shotSeconds = 1, shotFps = 120;
+    int winW = 1240, winH = 780, source = -1, pattern = -1;
+    bool fresh = false, full = false, tek = false, sound = false;  // sound: test signal on the speakers, never saved
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string {
+            if (i + 1 >= argc) { fprintf(stderr, "osci: %s needs a value\n", a.c_str()); exit(2); }
+            return argv[++i];
+        };
+        if (a == "--source") {
+            std::string v = next();
+            source = v == "monitor" ? 0 : v == "mic" ? 1 : v == "test" ? 2 : -1;
+            if (source < 0) { fprintf(stderr, "osci: unknown source '%s'\n", v.c_str()); return 2; }
+        }
+        else if (a == "--target") target = next();
+        else if (a == "--pattern") { pattern = atoi(next().c_str()) - 1; source = 2; }
+        else if (a == "--sound") sound = true;
+        else if (a == "--set") sets.push_back(next());
+        else if (a == "--start") startAt = atof(next().c_str());
+        else if (a == "--fresh") fresh = true;
+        else if (a == "--5103n") tek = true;
+        else if (a == "--fullscreen") full = true;
+        else if (a == "--shot") shot = next();
+        else if (a == "--seconds") shotSeconds = atof(next().c_str());
+        else if (a == "--fps") shotFps = std::clamp(atof(next().c_str()), 10.0, 1000.0);
+        else if (a == "--size") {
+            if (sscanf(next().c_str(), "%dx%d", &winW, &winH) != 2 || winW < 200 || winH < 160 || winW > 8192 || winH > 8192) {
+                fprintf(stderr, "osci: --size wants WxH\n");
+                return 2;
+            }
+        } else if (!a.empty() && a[0] != '-') files.push_back(a);
+        else { usage(); return a == "-h" || a == "--help" ? 0 : 2; }
+    }
+    ConfigSync sync;
+    if (!fresh) {
+        std::ifstream f(configFile());
+        st.read(f);
+        sync.adopt(st);
+    }
+    if (tek) st.tek5103N();
+    if (st.source == 3) st.source = 0;
+    if (!files.empty()) st.source = 3;
+    if (source >= 0) st.source = source;
+    if (pattern >= 0) st.pattern = pattern;
+    for (auto& kv : sets) {
+        size_t eq = kv.find('=');
+        bool hit = false;
+        if (eq != std::string::npos)
+            st.each([&](const char* n, auto& x) {
+                if (kv.compare(0, eq, n) == 0 && strlen(n) == eq) {
+                    x = static_cast<std::remove_reference_t<decltype(x)>>(atof(kv.c_str() + eq + 1));
+                    hit = true;
+                }
+            });
+        if (!hit) { fprintf(stderr, "osci: bad --set '%s'\n", kv.c_str()); return 2; }
+    }
+    st.clamp();
+
+    SDL_SetAppMetadata("osci", "1.0", "osci");
+    if (!shot.empty()) {
+#ifdef __linux__
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+#endif
+    }
+    if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "osci: %s\n", SDL_GetError()); return 1; }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);  // macOS insists
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (full) flags |= SDL_WINDOW_FULLSCREEN;
+    if (!shot.empty()) flags |= SDL_WINDOW_HIDDEN;
+    SDL_Window* win = SDL_CreateWindow("osci", winW, winH, flags);
+    SDL_GLContext gl = win ? SDL_GL_CreateContext(win) : nullptr;
+    if (!gl) { fprintf(stderr, "osci: needs OpenGL 4.1: %s\n", SDL_GetError()); if (shot.empty()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "osci", "osci needs a graphics driver with OpenGL 4.1.", win); return 1; }
+    SDL_SetWindowMinimumSize(win, 420, 320);
+    SDL_GL_SetSwapInterval(1);
+
+    Audio audio;
+    Player player;
+    size_t track = 0;
+    scope.init();
+
+    bool running = true, soundWas = false;
+    int openSource = -1;
+    auto now = [] { return double(SDL_GetTicksNS()) * 1e-9; };
+    auto playTrack = [&](size_t i) {  // skips files that won't open
+        for (size_t tries = 0; tries < files.size(); tries++) {
+            track = (i + tries) % files.size();
+            if (player.open(files[track], target)) {
+                st.source = 3;
+                hold = false;
+                panel.invalidate();
+                return true;
+            }
+            fprintf(stderr, "osci: %s: %s\n", files[track].c_str(), player.error().c_str());
+            scope.say("can't play " + fs::path(files[track]).filename().string());
+        }
+        if (st.source == 3) st.source = 0;
+        panel.invalidate();
+        return false;
+    };
+    // The picker answers on another thread, so it hands the list over as an event.
+    const Uint32 evFiles = SDL_RegisterEvents(1);
+    auto openDialog = [&] {
+        static const SDL_DialogFileFilter filters[] = {{"Audio", "wav;flac;aiff;aif;ogg;opus;mp3;w64;caf;au"}, {"All files", "*"}};
+        SDL_ShowOpenFileDialog([](void* ev, const char* const* list, int) {
+            if (!list || !*list) {
+                if (!list) fprintf(stderr, "osci: file picker: %s\n", SDL_GetError());
+                return;
+            }
+            auto* v = new std::vector<std::string>;
+            for (; *list; list++) v->push_back(*list);
+            SDL_Event e;
+            SDL_zero(e);
+            e.type = Uint32(reinterpret_cast<uintptr_t>(ev));
+            e.user.data1 = v;
+            if (!SDL_PushEvent(&e)) delete v;
+        }, reinterpret_cast<void*>(uintptr_t(evFiles)), win, filters, 2, nullptr, true);
+    };
+    auto toggleFull = [&] { SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); };
+
+    panel.section("INPUT");
+    panel.select("SOURCE", &st.source, {"PLAYING NOW", "MICROPHONE", "TEST SIGNAL", "FILE"});
+    {
+        std::vector<std::string> names(Generator::Names, Generator::Names + Generator::Count);
+        panel.select("PATTERN", &st.pattern, names);
+    }
+    panel.toggle("PLAY PATTERN ON SPEAKERS", &sound);
+    panel.endRow();
+    scope.addControls(openDialog);
+
+    std::vector<Frame> in;
+    auto simulate = [&](double dt) {
+        // Switching the sound on selects the test signal; leaving the test signal switches it off.
+        if (sound && !soundWas) st.source = 2;
+        if (st.source != 2) sound = false;
+        if (sound != soundWas) panel.invalidate();
+        soundWas = sound;
+        if (!sound && player.testing()) player.close();
+        if (st.source != openSource) {
+            if (st.source >= 2) audio.close();
+            else audio.open(Audio::Source(st.source), target);
+            if (openSource == 3) player.close();
+            if (st.source == 3 && !player.isOpen() && !files.empty()) playTrack(track);
+            openSource = st.source;
+        } else if (st.source < 2 && audio.rateChanged(dt)) audio.open(Audio::Source(st.source), target);
+        if (sound) {
+            if (!player.testing() && !player.openTest(scope.gen, st.pattern, target)) {
+                sound = soundWas = false;
+                scope.say(player.error());
+                panel.invalidate();
+            }
+            player.setPattern(st.pattern);
+            player.pause(hold);
+        }
+        if (st.source == 3) {
+            player.pause(hold);
+            if (player.finished()) playTrack(track + 1);  // the list loops
+        }
+        bool file = st.source == 3 && player.isOpen();
+        if (hold) in.clear();
+        else if (sound) player.read(dt, in);
+        else if (st.source == 2) scope.gen.render(st.pattern, dt, in);
+        else if (file) player.read(dt, in);
+        else if (st.source == 3) in.assign(size_t(dt * 48000), Frame{0, 0});
+        else audio.read(dt, in);
+        scope.step(in, st.source == 2 ? Generator::Rate : file ? player.rate() : st.source == 3 ? 48000 : audio.rate(), dt);
+    };
+
+    if (st.source == 3) {
+        if (!playTrack(0) && !shot.empty()) return 1;
+        if (startAt > 0) player.seek(startAt);
+    }
+
+    if (!shot.empty()) {
+        scope.layout(winW, winH);
+        bool live = st.source != 2 || sound;
+        const float shutter = .125f;
+        int frames = int(shotSeconds * shotFps), shutterFrames = int(std::ceil(shutter * shotFps));
+        for (int i = 0; i < frames + shutterFrames; i++) {
+            double t = now();
+            if (i == frames) scope.crt.startExposure(shutter);
+            simulate(1 / shotFps);
+            if (live) {
+                double left = 1 / shotFps - (now() - t);
+                if (left > 0) SDL_DelayPrecise(Uint64(left * 1e9));
+            }
+        }
+        bool file = st.source == 3;
+        bool ok = st.source == 2 || file || audio.live();
+        int rate = file ? player.rate() : st.source != 2 ? audio.rate() : Generator::Rate;
+        panel.setStatus(file ? "FILE" : st.source == 2 ? "TEST SIGNAL" : ok ? "LIVE" : "NO SIGNAL", fmt("%.1f kHz", rate / 1e3), ok);
+        Offscreen o(winW, winH);
+        scope.draw(int(o.fbo), true);
+        glFinish();
+        if (!writePng(shot, winW, winH, o.fbo)) { fprintf(stderr, "osci: cannot write %s\n", shot.c_str()); return 1; }
+        if (file) printf("file position %.2f / %.2f s\n", player.position(), player.duration());
+        printf("rate %d  live %d  backing %dx%d\n", rate, ok, scope.crt.width(), scope.crt.height());
+        audio.close();
+        return 0;
+    }
+
+    bool seeking = false, crosshair = false;
+    SDL_Cursor* cross = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
+    std::vector<std::string> dropped;
+    auto barH = [&] { return std::max(14, scope.ph / 45); };
+    auto seekTo = [&](float x) { player.seek(player.duration() * std::clamp(x / float(std::max(1, scope.pw - scope.panelW)), 0.f, 1.f)); };
+    double mouseMoved = -10;
+    double last = now(), fpsT = last;
+    int fpsN = 0;
+    while (running) {
+        SDL_Event e;
+        float den = SDL_GetWindowPixelDensity(win);
+        while (SDL_PollEvent(&e)) {
+            switch (e.type) {
+            case SDL_EVENT_QUIT: running = false; break;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+                float x = e.button.x * den, y = e.button.y * den;
+                if (e.button.button == SDL_BUTTON_RIGHT) scope.down(x, y, 1, true);
+                if (e.button.button != SDL_BUTTON_LEFT) break;
+                if (scope.overTube(x) && st.source == 3 && player.isOpen() && y > float(scope.ph - barH())) {
+                    seeking = true;
+                    seekTo(x);
+                } else if (!scope.down(x, y, e.button.clicks) && e.button.clicks == 2) toggleFull();
+                break;
+            }
+            case SDL_EVENT_MOUSE_BUTTON_UP: seeking = false; scope.up(); break;
+            case SDL_EVENT_MOUSE_MOTION:
+                mouseMoved = now();
+                if (seeking) seekTo(e.motion.x * den);
+                else scope.move(e.motion.x * den, e.motion.y * den, e.motion.yrel * den, SDL_GetModState() & SDL_KMOD_SHIFT);
+                break;
+            case SDL_EVENT_MOUSE_WHEEL: {
+                float d = e.wheel.y != 0 ? e.wheel.y : e.wheel.x;
+                scope.wheel(e.wheel.mouse_x * den, e.wheel.mouse_y * den, d, SDL_GetModState() & SDL_KMOD_SHIFT);
+                break;
+            }
+            case SDL_EVENT_DROP_FILE:
+                if (e.drop.data) dropped.push_back(e.drop.data);
+                break;
+            case SDL_EVENT_DROP_COMPLETE:
+                if (!dropped.empty()) { files.swap(dropped); dropped.clear(); playTrack(0); }
+                break;
+            case SDL_EVENT_KEY_DOWN: {
+                auto bump = [](float& v, float d) { v = std::clamp(v + d, 0.f, 1.f); };
+                SDL_Keycode k = e.key.key;
+                if (e.key.mod & SDL_KMOD_CTRL) { if (k == SDLK_Q) running = false; else if (k == SDLK_Z && scope.drawMode()) scope.undo(); break; }
+                if (k == SDLK_UP) bump(st.gain, .02f);
+                else if (k == SDLK_DOWN) bump(st.gain, -.02f);
+                else if (k == SDLK_RIGHT) bump(e.key.mod & SDL_KMOD_SHIFT ? st.bright : st.intensity, .02f);
+                else if (k == SDLK_LEFT) bump(e.key.mod & SDL_KMOD_SHIFT ? st.bright : st.intensity, -.02f);
+                else if (e.key.repeat) break;
+                else if (k == SDLK_TAB) st.panel = !st.panel;
+                else if (k == SDLK_F || k == SDLK_F11) toggleFull();
+                else if (k == SDLK_ESCAPE) SDL_SetWindowFullscreen(win, false);
+                else if (k == SDLK_SPACE) hold = !hold;
+                else if (k == SDLK_P) scope.photo();
+                else if (k == SDLK_R) scope.recording = !scope.recording;
+                else if (k == SDLK_W) st.mode = st.timeMode() ? 0 : 2;
+                else if (k == SDLK_V) st.d3 = !st.d3;
+                else if (k == SDLK_M) sound = !sound;
+                else if (k == SDLK_D) scope.startDraw();
+                else if (k == SDLK_Z && scope.drawMode()) scope.undo();
+                else if (k == SDLK_E) scope.crt.erase();
+                else if (k == SDLK_K) st.store = !st.store;
+                else if (k == SDLK_J) st.joins = !st.joins;
+                else if (k == SDLK_A) scope.fit();
+                else if (k == SDLK_5 + 1) st.tek5103N();
+                else if (k == SDLK_G) st.phosphor = (st.phosphor + 1) % kPhosphorCount;
+                else if (k == SDLK_T) st.tube = (st.tube + 1) % 3;
+                else if (k == SDLK_S) st.source = (st.source + 1) % (files.empty() ? 3 : 4);
+                else if (k == SDLK_O) openDialog();
+                else if (st.source == 3 && k == SDLK_LEFTBRACKET) player.seek(player.position() - 5);
+                else if (st.source == 3 && k == SDLK_RIGHTBRACKET) player.seek(player.position() + 5);
+                else if (st.source == 3 && k == SDLK_N && !files.empty()) playTrack(track + 1);
+                else if (st.source == 3 && k == SDLK_B && !files.empty()) playTrack(track + files.size() - 1);
+                else if (k == SDLK_X) st.invX = !st.invX;
+                else if (k == SDLK_Y) st.invY = !st.invY;
+                else if (k >= SDLK_1 && k < SDLK_1 + SDL_Keycode(Generator::Count)) { st.source = 2; st.pattern = int(k - SDLK_1); }
+                else if (k == SDLK_0) { int src = st.source, pat = st.pattern; bool p = st.panel; st = {}; st.source = src; st.pattern = pat; st.panel = p; }
+                else break;
+                panel.invalidate();
+                break;
+            }
+            default:
+                if (e.type == evFiles) {
+                    auto* v = static_cast<std::vector<std::string>*>(e.user.data1);
+                    files.swap(*v);
+                    delete v;
+                    playTrack(0);
+                }
+            }
+        }
+
+        int w, h;
+        SDL_GetWindowSizeInPixels(win, &w, &h);
+        scope.layout(w, h);
+        float mx, my;
+        SDL_GetMouseState(&mx, &my);
+        if (bool c = scope.drawMode() && mx * den < float(scope.pw - scope.panelW); c != crosshair)
+            crosshair = c, SDL_SetCursor(c ? cross : SDL_GetDefaultCursor());
+
+        double t = now(), dt = std::clamp(t - last, 1e-4, .1);
+        last = t;
+        if (!fresh && sync.poll(st)) panel.invalidate();
+        simulate(dt);
+        scope.draw(0, false);
+        // Position bar; with the panel hidden it only appears while the mouse moves.
+        if (st.source == 3 && player.isOpen() && (st.panel || t - mouseMoved < 2)) {
+            int bw = scope.pw - scope.panelW, bh = std::max(3, barH() / 4);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(0, 0, bw, bh);
+            glClearColor(.16f, .18f, .20f, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glScissor(0, 0, int(bw * player.position() / std::max(.001, player.duration())), bh);
+            glClearColor(.95f, .80f, .48f, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_SCISSOR_TEST);
+        }
+        SDL_GL_SwapWindow(win);
+
+        fpsN++;
+        if (t - fpsT >= .5 || scope.message()) {
+            static double fps = 0;
+            if (t - fpsT >= .5) { fps = fpsN / (t - fpsT); fpsN = 0; fpsT = t; }
+            bool test = st.source == 2, file = st.source == 3, ok = test || (file ? player.isOpen() : audio.live());
+            auto clock = [](double s) { char c[32]; snprintf(c, sizeof c, "%d:%02d", int(s) / 60, int(s) % 60); return std::string(c); };
+            std::string a = test ? (!scope.drawMode() ? "TEST SIGNAL" : scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING") :
+                            file ? (ok ? fs::path(files[track]).stem().string() : "PRESS O OR DROP A FILE") : !audio.error().empty() ? audio.error() : ok ? "LIVE" : "NO SIGNAL";
+            std::string b = fmt("%.1f kHz", (test ? Generator::Rate : file ? player.rate() : audio.rate()) / 1e3) +
+                            (file && ok ? "   " + clock(player.position()) + " / " + clock(player.duration()) : "") + fmt("   %.0f fps", fps);
+            if (auto* msg = scope.message()) b = *msg;
+            panel.setStatus(hold ? (file ? "PAUSED" : "HOLD") : a, b, ok);
+        }
+    }
+    if (!fresh) sync.save(st, true);
+    scope.stopRecording();
+    audio.close();
+    SDL_GL_DestroyContext(gl);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return 0;
+}

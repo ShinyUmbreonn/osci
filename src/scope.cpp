@@ -1,0 +1,483 @@
+#include "scope.h"
+#include "platform.h"
+#include <algorithm>
+#include <cairo.h>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <locale>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+double seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+std::string configFile() {
+    return (configDir() / "settings").string();
+}
+
+std::string fmt(const char* f, double v) {
+    char b[64];
+    snprintf(b, sizeof b, f, v);
+    return b;
+}
+static std::string timeText(double s) { return s < 1 ? fmt("%.0f ms", s * 1e3) : fmt("%.1f s", s); }
+
+bool writePng(const std::string& path, int w, int h, unsigned fbo) {
+    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+    int stride = cairo_image_surface_get_stride(s);
+    std::vector<unsigned char> px(size_t(stride) * size_t(h));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+    glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, px.data());
+    for (int y = 0; y < h; y++)
+        memcpy(cairo_image_surface_get_data(s) + (h - 1 - y) * stride, &px[size_t(y * stride)], size_t(stride));
+    cairo_surface_mark_dirty(s);
+    bool ok = cairo_surface_write_to_png(s, path.c_str()) == CAIRO_STATUS_SUCCESS;
+    cairo_surface_destroy(s);
+    return ok;
+}
+
+static ConfigSync::Values valuesOf(Settings& s) {
+    ConfigSync::Values v;
+    s.each([&](const char* n, auto& x) {
+        std::ostringstream o;
+        o.imbue(std::locale::classic());
+        o << float(x);
+        v[n] = o.str();
+    });
+    return v;
+}
+static bool isLook(const std::string& k) { return k != "source" && k != "pattern" && k != "panel" && k != "sync"; }
+static ConfigSync::Values readValues() {
+    ConfigSync::Values v;
+    std::ifstream f(configFile());
+    std::string k, x;
+    while (f >> k >> x) v[k] = x;
+    return v;
+}
+static long long fileStamp() {
+    std::error_code ec;
+    auto t = fs::last_write_time(configFile(), ec);
+    return ec ? 0 : (long long)t.time_since_epoch().count();
+}
+
+bool ConfigSync::pull(Settings& st, const Values& file) {
+    Values now = valuesOf(st);
+    bool changed = false;
+    for (auto& [k, v] : file) {
+        auto it = now.find(k);
+        if (it == now.end() || !isLook(k)) continue;
+        auto b = base_.find(k);
+        if ((b == base_.end() || b->second != v) && it->second != v) it->second = v, changed = true;
+        base_[k] = v;
+    }
+    if (!changed) return false;
+    std::stringstream t;
+    for (auto& [k, v] : now) if (isLook(k)) t << k << ' ' << v << '\n';
+    t.imbue(std::locale::classic());
+    st.read(t);
+    return true;
+}
+
+void ConfigSync::adopt(Settings& st) {
+    base_.clear();
+    stamp_ = fileStamp();
+    pull(st, readValues());
+}
+
+bool ConfigSync::poll(Settings& st) {
+    double t = seconds();
+    if (t < next_) return false;
+    next_ = t + .1;
+    bool changed = false;
+    if (long long s = fileStamp(); s && s != stamp_) stamp_ = s, changed = pull(st, readValues());
+    save(st, false);
+    return changed;
+}
+
+void ConfigSync::save(Settings& st, bool all) {
+    Values now = valuesOf(st);
+    bool dirty = all;
+    for (auto& [k, v] : now) if (isLook(k)) if (auto b = base_.find(k); b == base_.end() || b->second != v) dirty = true;
+    if (!dirty) return;
+    const std::string path = configFile(), dir = fs::path(path).parent_path().string();
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (FileLock lock(dir, all); lock.ok()) {  // busy: the next poll tries again
+        Values file = readValues();
+        for (auto& [k, v] : now) {
+            bool mine = isLook(k) ? !base_.count(k) || base_[k] != v || !file.count(k) : k != "sync" && (all || !file.count(k));
+            if (mine) file[k] = v;
+        }
+        const std::string tmp = path + ".new";
+        std::ofstream f(tmp);
+        for (auto& [k, v] : file) f << k << ' ' << v << '\n';
+        f.close();
+        if (f) fs::rename(tmp, path, ec);
+        if (f && !ec) {
+            pull(st, file);  // someone else's changes since the last poll
+            for (auto& [k, v] : file) if (isLook(k)) base_[k] = v;
+            stamp_ = fileStamp();
+        }
+    }
+}
+
+void Scope::init() {
+    loadGl();
+    crt.init();
+    panel.init();
+}
+
+void Scope::say(std::string m) { message_ = std::move(m); messageUntil_ = seconds() + 4; }
+const std::string* Scope::message() {
+    if (!message_.empty() && seconds() < messageUntil_) return &message_;
+    if (!rec_.active()) return nullptr;
+    char b[32];
+    snprintf(b, sizeof b, "REC  %d:%02d", int(rec_.time()) / 60, int(rec_.time()) % 60);
+    recText_ = b;
+    return &recText_;
+}
+
+void Scope::writeStrokes(std::ostream& f) const {
+    f << "strokes " << strokes.size() << '\n';
+    for (auto& k : strokes) {
+        f << "points " << k.size() << '\n';
+        for (auto& p : k) f << p.l << ' ' << p.r << '\n';
+    }
+}
+
+std::vector<std::vector<Frame>> Scope::readStrokes(const std::string& text) {
+    std::vector<std::vector<Frame>> out;
+    size_t at = text.rfind("strokes ", 0) == 0 ? 0 : text.find("\nstrokes ");
+    if (at == std::string::npos) return out;
+    std::istringstream d(text.substr(at));
+    d.imbue(std::locale::classic());
+    std::string word;
+    size_t n = 0, m = 0;
+    d >> word >> n;
+    while (n-- > 0 && d >> word >> m) {
+        std::vector<Frame> k;
+        float l, r;
+        while (m-- > 0 && d >> l >> r) if (std::isfinite(l) && std::isfinite(r)) k.push_back({l, r});
+        if (!k.empty()) out.push_back(std::move(k));
+    }
+    return out;
+}
+
+static fs::path drawingDir() {
+    return homeDir() / "Music" / "osci";
+}
+
+// Two seconds of the figure as 192 kHz stereo, which loops without a seam. The strokes
+// travel in a chunk of their own, which other programs skip.
+void Scope::saveDrawing() {
+    if (strokes.empty()) return say("nothing drawn yet");
+    std::error_code ec;
+    fs::create_directories(drawingDir(), ec);
+    int n = 1;
+    while (fs::exists(drawingDir() / ("drawing " + std::to_string(n) + ".wav"))) n++;
+    const std::string name = "drawing " + std::to_string(n);
+
+    std::ostringstream t;
+    t.imbue(std::locale::classic());
+    writeStrokes(t);
+    std::string text = t.str();
+    if (text.size() & 1) text += '\n';
+    std::vector<Frame> loop = gen.loop();
+    float peak = .8f;
+    for (auto& f : loop) peak = std::max({peak, std::abs(f.l), std::abs(f.r)});
+    std::vector<float> data;
+    for (int i = 0; i < 120; i++) for (auto& f : loop) data.push_back(f.l * .8f / peak), data.push_back(f.r * .8f / peak);
+
+    std::ofstream f(drawingDir() / (name + ".wav"), std::ios::binary);
+    auto u32 = [&](size_t v) { uint32_t x = uint32_t(v); f.write(reinterpret_cast<char*>(&x), 4); };
+    auto u16 = [&](unsigned v) { uint16_t x = uint16_t(v); f.write(reinterpret_cast<char*>(&x), 2); };
+    const size_t bytes = data.size() * 4;
+    f.write("RIFF", 4); u32(4 + 24 + 8 + text.size() + 8 + bytes); f.write("WAVE", 4);
+    f.write("fmt ", 4); u32(16); u16(3); u16(2); u32(Generator::Rate); u32(Generator::Rate * 8); u16(8); u16(32);
+    f.write("osci", 4); u32(text.size()); f.write(text.data(), std::streamsize(text.size()));
+    f.write("data", 4); u32(bytes); f.write(reinterpret_cast<char*>(data.data()), std::streamsize(bytes));
+    f.close();
+    say(f ? "saved " + name : "couldn't save the drawing");
+}
+
+static std::string strokeChunk(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    char id[4];
+    uint32_t n = 0;
+    f.seekg(12);
+    for (int i = 0; i < 16 && f.read(id, 4) && f.read(reinterpret_cast<char*>(&n), 4); i++) {
+        if (!memcmp(id, "osci", 4) && n < (64u << 20)) {
+            std::string s(n, 0);
+            f.read(s.data(), n);
+            s.resize(size_t(f.gcount()));
+            return s;
+        }
+        f.seekg(std::streamoff(n) + (n & 1), std::ios::cur);
+    }
+    return {};
+}
+
+std::vector<std::string> Scope::savedDrawings() {
+    std::vector<std::pair<fs::file_time_type, std::string>> v;
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(drawingDir(), ec))
+        if (e.path().extension() == ".wav" && !strokeChunk(e.path()).empty()) v.push_back({e.last_write_time(ec), e.path().stem().string()});
+    std::sort(v.rbegin(), v.rend());
+    std::vector<std::string> names;
+    for (auto& [t, n] : v) names.push_back(n);
+    return names;
+}
+
+void Scope::replace(std::vector<std::vector<Frame>> s) {
+    if (!strokes.empty()) before_ = std::move(strokes), canRestore_ = true;
+    strokes = std::move(s);
+    drawing_ = false;
+    gen.setDrawing(strokes);
+}
+
+bool Scope::loadDrawing(const std::string& name) {
+    auto s = readStrokes(strokeChunk(drawingDir() / (name + ".wav")));
+    if (s.empty()) return say("can't read " + name), false;
+    replace(std::move(s));
+    startDraw();
+    say("loaded " + name);
+    return true;
+}
+
+void Scope::stopRecording() {
+    recording = false;
+    rec_.stop();
+}
+
+void Scope::record(const std::vector<Frame>& in, int rate) {
+    std::string text;
+    if (rec_.result(text)) say(text);
+    if (recording != rec_.active()) {
+        if (!recording) return rec_.stop();
+        if (!rec_.start(rate, text)) { recording = false; say(text); panel.invalidate(); return; }
+    }
+    if (!recording) return;
+    if (rate != rec_.rate()) {  // one file, one sample rate
+        stopRecording();
+        panel.invalidate();
+        return;
+    }
+    // Patterns are near full scale and harsh: as quiet as on the speakers.
+    const float level = st.source == testSource ? .1f : 1.f;
+    if (!rec_.push(in, level, [&](int fbo) { crt.draw(fbo, 0, 0, Recorder::W, Recorder::H, st.crt(), false); })) {
+        stopRecording();
+        panel.invalidate();
+    }
+}
+
+void Scope::photo() {
+    if (crt.exposing()) return;
+    fs::path dir = homeDir() / "Pictures" / "osci";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    char name[64];
+    time_t t = time(nullptr);
+    strftime(name, sizeof name, "osci-%Y%m%d-%H%M%S.png", localtime(&t));
+    photoPath_ = (dir / name).string();
+    crt.startExposure(.125f);
+}
+
+void Scope::undo() {
+    drawing_ = false;
+    if (canRestore_) strokes = std::move(before_), canRestore_ = false;
+    else if (!strokes.empty()) strokes.pop_back();
+    gen.setDrawing(strokes);
+}
+void Scope::clearDrawing() {
+    replace({});
+}
+
+void Scope::fit() {
+    if (peak_ < .003f) return;
+    st.gain = std::clamp(.5f + std::log10(3.8f / peak_ / 4) / 2.4f, 0.f, 1.f);
+    st.posX = st.posY = .5f;
+}
+
+void Scope::addControls(std::function<void()> openFile) {
+    panel.button("DRAW", [this] { startDraw(); });
+    panel.button("UNDO", [this] { undo(); });
+    panel.button("CLEAR", [this] { clearDrawing(); });
+    panel.toggle("JOINS", &st.joins);
+    panel.endRow();
+    panel.button("SAVE", [this] { saveDrawing(); });
+    panel.menu("LOAD", savedDrawings, [this](const std::string& n) { loadDrawing(n); });
+    panel.endRow();
+    panel.select("AXES", &st.mode, {"X=L  Y=R", "X=SIDE  Y=MID", "WAVE  L / R", "WAVE  L+R"});
+    panel.toggle("AC", &st.ac);
+    panel.toggle("X INV", &st.invX);
+    panel.toggle("Y INV", &st.invY);
+    panel.toggle("SWAP", &st.swap);
+    panel.toggle("HOLD", &hold);
+    panel.toggle("3D", &st.d3);
+    panel.endRow();
+    panel.knob("GAIN", &st.gain, .5f, [this] { return fmt("%.2g FS/div", 1 / st.divPerFS()); });
+    panel.knob("X POS", &st.posX, .5f, [this] { return fmt("%+.1f div", (st.posX - .5) * 10); });
+    panel.alt("DEPTH", &st.depth, .5f, [this] { return fmt("%.0f %%", st.depth * 100); }, [this] { return st.solid(); });
+    panel.alt("TIME", &st.timeDiv, 5 / 11.f, [this] {
+        float s = st.secPerDiv();
+        return s < .99e-3f ? fmt("%.0f µs/div", s * 1e6) : fmt("%.0f ms/div", s * 1e3);
+    }, [this] { return st.timeMode(); });
+    panel.knob("Y POS", &st.posY, .5f, [this] { return fmt("%+.1f div", (st.posY - .5) * 8); });
+    panel.alt("SPIN", &st.spin, .5f, [this] { return std::abs(st.spin - .5f) < .02f ? std::string("STILL") : fmt("%+.0f %%", (st.spin - .5) * 200); },
+              [this] { return st.solid(); });
+    panel.knob("BANDWIDTH", &st.bw, 1, [this] {
+        return st.bw >= .995f ? std::string("FULL") : fmt(st.bandwidth() < 1e4f ? "%.1f kHz" : "%.0f kHz", st.bandwidth() / 1e3);
+    });
+    panel.section("BEAM");
+    panel.knob("INTENSITY", &st.intensity, .5f, [this] { return fmt("%.0f %%", st.intensity * 100); });
+    panel.knob("BRIGHT", &st.bright, .5f, [this] { return fmt("x%.2g", st.brightness()); });
+    panel.knob("FOCUS", &st.focus, .5f, [this] { return fmt("%+.0f", (st.focus - .5) * 200); });
+    panel.knob("ASTIG", &st.astig, .5f, [this] { return fmt("%+.0f", (st.astig - .5) * 200); });
+    panel.knob("TRACE ROT", &st.rot, .5f, [this] { return fmt("%+.1f°", (st.rot - .5) * 10); });
+    panel.section("DEFLECTION");
+    panel.select("TUBE", &st.tube, {kTubeNames[0], kTubeNames[1], kTubeNames[2]}, [this] {
+        static const char* n[] = {"two plate pairs, uncorrected", "US 2,834,902   astigmatism corrected",
+                                  "US 2,179,097   coincident X and Y"};
+        return std::string(n[st.tube]);
+    });
+    panel.select("DRIVE", &st.drive, {"PUSH-PULL", "SINGLE-ENDED"});
+    panel.section("SCREEN");
+    {
+        std::vector<std::string> names;
+        for (int i = 0; i < kPhosphorCount; i++) names.push_back(kPhosphors[i].name);
+        panel.select("PHOSPHOR", &st.phosphor, names, [this] { return std::string(kPhosphors[st.phosphor].note); });
+    }
+    panel.select("FILTER", &st.filter, std::vector<std::string>(kFilterNames, kFilterNames + 5));
+    panel.knob("PERSIST", &st.persist, 0, [this] { return st.store ? std::string("STORE") : st.persistence() > 0 ? timeText(st.persistence()) : std::string("NATURAL"); });
+    panel.knob("BEND", &st.bend, 0, [this] { return st.bend > 0 ? fmt("%.0f %%", st.bend * 100) : std::string("FLAT"); });
+    panel.knob("HALO", &st.halo, .4f, [this] { return fmt("%.0f %%", st.halo * 100); });
+    panel.knob("SCALE", &st.scale, .35f, [this] { return fmt("%.0f %%", st.scale * 100); });
+    panel.knob("ROOM", &st.room, .25f, [this] { return fmt("%.0f %%", st.room * 100); });
+    panel.endRow();
+    panel.toggle("STORE", &st.store);
+    panel.toggle("BURN", &st.burn);
+    panel.button("NEW TUBE", [this] { crt.newTube(); });
+    panel.button("ERASE", [this] { crt.erase(); });
+    panel.endRow();
+    if (openFile) panel.button("OPEN FILE", openFile);
+    panel.button("FIT", [this] { fit(); });
+    panel.button("5103N", [this] { st.tek5103N(); });
+    panel.button("PHOTO", [this] { photo(); });
+    panel.toggle("REC", &recording);
+    panel.endRow();
+}
+
+void Scope::layout(int w, int h) {
+    pw = w; ph = h;
+    panelW = 0;
+    if (st.panel) {
+        panelW = std::min(int(float(h) * Panel::W / Panel::H), w / 2);
+        panel.resize(panelW, h);
+    }
+    int aw = w - panelW, pad = st.panel ? std::max(8, h / 45) : 0;
+    int tw = std::min(aw - 2 * pad, (h - 2 * pad) * 5 / 4), th = tw * 4 / 5;
+    tube_ = {(aw - tw) / 2, (h - th) / 2, tw, th};
+    crt.resize(tw, th);
+    if (!drawMode()) drawing_ = false;
+}
+
+void Scope::draw(int fbo, bool exposed) {
+    glBindFramebuffer(GL_FRAMEBUFFER, unsigned(fbo));
+    glViewport(0, 0, pw, ph);
+    float k = .3f + .7f * std::sqrt(st.room);
+    glClearColor(.052f * k, .055f * k, .060f * k, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    crt.draw(fbo, tube_.x, ph - tube_.y - tube_.h, tube_.w, tube_.h, st.crt(), exposed);
+    if (st.panel) panel.draw(fbo, pw - panelW, ph);
+}
+
+void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
+    bool exposing = crt.exposing();
+    if (exposing && hold) hold = false, panel.invalidate();  // a photo needs a running beam
+    AmpSettings a = st.amp();
+    beam_.clear();
+    amp_.run(in, rate, dt, a, beam_);
+    float now = 0;
+    for (const Beam& b : beam_) now = std::max({now, std::abs(b.x - a.posX), std::abs(b.y - a.posY)});
+    peak_ = std::max(peak_ * float(std::exp(-dt / 2)), now / a.divPerUnit);
+    if (hold) {
+        if (rec_.active() && !recording) rec_.stop();
+        return;
+    }
+    if (st.solid() && !solidWas_) say("3D is experimental: right-drag to turn it");
+    solidWas_ = st.solid();
+    const double span = double(in.size()) / rate;
+    if (st.timeMode()) sweep_.run(beam_, span, st.secPerDiv(), st.mode == 2, a.posY);
+    else if (st.solid() && !drawing_)  // flat while a stroke is being drawn, to keep it under the pointer
+        depth_.run(beam_, span, st.depth * 4, std::abs(st.spin - .5f) < .02f ? 0 : (st.spin - .5f) * 5);
+    crt.step(beam_, float(dt), st.crt());
+    record(in, rate);
+    if (exposing && !crt.exposing() && !photoPath_.empty()) {
+        Offscreen o(tube_.w, tube_.h);
+        crt.draw(int(o.fbo), 0, 0, tube_.w, tube_.h, st.crt(), true);
+        say(writePng(photoPath_, tube_.w, tube_.h, o.fbo) ? "saved " + fs::path(photoPath_).filename().string() : "photo failed");
+        photoPath_.clear();
+    }
+}
+
+void Scope::drawTo(float px, float py) {
+    float x, y;
+    Crt::aim((px - float(tube_.x)) / float(tube_.w), (py - float(tube_.y)) / float(tube_.h), st.crt(), x, y);
+    Frame f = inputFor(std::clamp(x, -5.3f, 5.3f), std::clamp(y, -4.3f, 4.3f), st.amp());
+    auto& s = strokes.back();
+    if (!s.empty() && std::hypot(f.l - s.back().l, f.r - s.back().r) * st.divPerFS() < .01f) return;
+    s.push_back(f);
+    gen.setDrawing(strokes);
+}
+
+bool Scope::down(float x, float y, int clicks, bool right) {
+    lastX_ = x; lastY_ = y;
+    if (right) return turning_ = overTube(x) && st.solid();
+    if (st.panel && overTube(x) && panel.close()) return true;
+    if (st.panel && !overTube(x)) {
+        dragging_ = true;
+        panel.press(x - float(pw - panelW), y, clicks);
+    } else if (drawMode()) {
+        drawing_ = true;
+        canRestore_ = false;
+        startDraw();
+        strokes.emplace_back();
+        drawTo(x, y);
+    } else if (st.solid() && clicks < 2) turning_ = true;
+    else return false;
+    return true;
+}
+
+bool Scope::move(float x, float y, float dy, bool fine) {
+    const float dx = x - lastX_, ty = y - lastY_;
+    lastX_ = x; lastY_ = y;
+    if (turning_) {
+        depth_.yaw += dx * .008f;
+        depth_.pitch = std::clamp(depth_.pitch + ty * .008f, -1.5f, 1.5f);
+    } else if (drawing_ && !strokes.empty()) drawTo(x, y);
+    else if (dragging_) panel.drag(dy, fine);
+    else {
+        if (st.panel) panel.hover(x - float(pw - panelW), y);
+        return false;
+    }
+    return true;
+}
+
+void Scope::up() {
+    dragging_ = drawing_ = turning_ = false;
+    panel.release();
+}
+
+void Scope::wheel(float x, float y, float d, bool fine) {
+    if (st.panel && !overTube(x)) panel.wheel(x - float(pw - panelW), y, d, fine);
+    else {
+        st.gain = std::clamp(st.gain + d * (fine ? .004f : .02f), 0.f, 1.f);
+        panel.invalidate();
+    }
+}

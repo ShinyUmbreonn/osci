@@ -1,0 +1,165 @@
+// Loads the built plug-in the way a DAW would, plays through it, opens its window, clicks
+// X INV and resizes, and checks that all of it worked. (.mm on macOS)
+#include "pluginterfaces/base/ipluginbase.h"
+#include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/vst/ivstaudioprocessor.h"
+#include "pluginterfaces/vst/ivstcomponent.h"
+#include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "public.sdk/source/common/memorystream.h"
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#import <Cocoa/Cocoa.h>
+#endif
+using namespace Steinberg;
+using namespace Steinberg::Vst;
+using Factory = IPluginFactory*(PLUGIN_API*)();
+
+static int fails = 0;
+static void check(bool ok, const char* what) { printf("%s  %s\n", ok ? "ok  " : "FAIL", what); fflush(stdout); fails += !ok; }
+static std::string stateOf(IComponent* c) {
+    MemoryStream m;
+    c->getState(&m);
+    return std::string(m.getData(), size_t(m.getSize()));
+}
+
+#ifdef _WIN32
+static HWND win;
+static void* open(int w, int h) {
+    WNDCLASSW c{};
+    c.lpfnWndProc = DefWindowProcW;
+    c.lpszClassName = L"osci-host-test";
+    RegisterClassW(&c);
+    win = CreateWindowW(c.lpszClassName, L"osci host test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, w + 20, h + 50, nullptr, nullptr, nullptr, nullptr);
+    return win;
+}
+static void pump(double s) {
+    auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(s);
+    while (std::chrono::steady_clock::now() < end) {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        Sleep(5);
+    }
+}
+static void click(int x, int y) {
+    HWND c = GetWindow(win, GW_CHILD);
+    PostMessageW(c, WM_LBUTTONDOWN, 0, MAKELPARAM(x, y));
+    PostMessageW(c, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+}
+static const char* kType = kPlatformTypeHWND;
+#else
+static NSWindow* win;
+static void* open(int w, int h) {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, w, h) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    [win makeKeyAndOrderFront:nil];
+    return (__bridge void*)win.contentView;
+}
+static void pump(double s) { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; }
+static void click(int x, int y) {
+    NSView* v = win.contentView.subviews.firstObject;
+    NSPoint p = [v convertPoint:NSMakePoint(x, y) toView:nil];
+    for (NSEventType t : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+        NSEvent* e = [NSEvent mouseEventWithType:t location:p modifierFlags:0 timestamp:0 windowNumber:win.windowNumber context:nil
+                                     eventNumber:0 clickCount:1 pressure:1];
+        t == NSEventTypeLeftMouseDown ? [v mouseDown:e] : [v mouseUp:e];
+    }
+}
+static const char* kType = kPlatformTypeNSView;
+#endif
+
+int main(int argc, char** argv) {
+    if (argc < 2) return 2;
+#ifdef _WIN32
+    HMODULE m = LoadLibraryA(argv[1]);
+    check(m != nullptr, "loads");
+    if (!m) { printf("error %lu\n", GetLastError()); return 1; }
+    if (auto f = reinterpret_cast<bool (*)()>(reinterpret_cast<void*>(GetProcAddress(m, "InitDll")))) f();
+    auto get = reinterpret_cast<Factory>(reinterpret_cast<void*>(GetProcAddress(m, "GetPluginFactory")));
+#else
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, (const UInt8*)argv[1], (CFIndex)strlen(argv[1]), true);
+    CFBundleRef b = CFBundleCreate(nullptr, url);
+    check(b && CFBundleLoadExecutable(b), "loads");
+    if (!b) return 1;
+    auto entry = (bool (*)(CFBundleRef))CFBundleGetFunctionPointerForName(b, CFSTR("bundleEntry"));
+    check(entry && entry(b), "bundleEntry");
+    auto get = (Factory)CFBundleGetFunctionPointerForName(b, CFSTR("GetPluginFactory"));
+#endif
+    IPluginFactory* f = get();
+    PClassInfo ci;
+    f->getClassInfo(0, &ci);
+    IComponent* c = nullptr;
+    IAudioProcessor* p = nullptr;
+    IEditController* k = nullptr;
+    f->createInstance(ci.cid, IComponent::iid, (void**)&c);
+    check(c && c->initialize(nullptr) == kResultOk, "initialises");
+    c->queryInterface(IAudioProcessor::iid, (void**)&p);
+    c->queryInterface(IEditController::iid, (void**)&k);
+    ProcessSetup s{kRealtime, kSample32, 512, 48000};
+    p->setupProcessing(s);
+    c->setActive(true);
+    p->setProcessing(true);
+    std::atomic<bool> quit{false};
+    std::atomic<int> bad{0}, blocks{0};
+    std::thread audio([&] {
+        float il[512], ir[512], ol[512], outr[512], *in[] = {il, ir}, *out[] = {ol, outr};
+        for (double n = 0; !quit; blocks++) {
+            for (int j = 0; j < 512; j++, n++) il[j] = float(.6 * sin(6.2831853 * 300 * n / 48000)), ir[j] = float(.6 * sin(6.2831853 * 200 * n / 48000));
+            AudioBusBuffers a, o;
+            a.numChannels = o.numChannels = 2;
+            a.channelBuffers32 = in;
+            o.channelBuffers32 = out;
+            ProcessData d;
+            d.numSamples = 512;
+            d.symbolicSampleSize = kSample32;
+            d.processMode = kRealtime;
+            d.numInputs = d.numOutputs = 1;
+            d.inputs = &a;
+            d.outputs = &o;
+            p->process(d);
+            if (memcmp(il, ol, sizeof il) || memcmp(ir, outr, sizeof ir)) bad++;
+            std::this_thread::sleep_for(std::chrono::microseconds(10667));
+        }
+    });
+
+    void* parent = open(1100, 700);
+    for (int round = 0; round < 2; round++) {
+        IPlugView* v = k->createView(ViewType::kEditor);
+        check(v && v->isPlatformTypeSupported(kType) == kResultTrue, "has an editor");
+        ViewRect r(0, 0, 1100, 700);
+        v->onSize(&r);
+        check(v->attached(parent, kType) == kResultOk, "opens its window");
+        pump(2);
+        const bool before = stateOf(c).find("invX 1") != std::string::npos;
+        // X INV: second of six buttons in the row under AXES, on a 300 x 828 panel at the right edge
+        const double u = 700 / 828.;
+        click(int(1100 - 300 * u + (14 + 272 * 1.5 / 6) * u), int(267 * u));
+        pump(1.5);
+        check((stateOf(c).find("invX 1") != std::string::npos) != before, "draws, and a click arrives");
+        ViewRect z(0, 0, 800, 560);
+        v->onSize(&z);
+        pump(argc > 2 ? atof(argv[2]) : .5);
+        v->removed();
+        v->release();
+    }
+    quit = true;
+    audio.join();
+    check(blocks > 100 && bad == 0, "sound unchanged");
+    p->setProcessing(false);
+    c->setActive(false);
+    k->release();
+    p->release();
+    c->terminate();
+    c->release();
+    f->release();
+    printf(fails ? "%d FAILED\n" : "all fine\n", fails);
+    return fails != 0;
+}
