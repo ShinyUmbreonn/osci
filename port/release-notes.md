@@ -1,4 +1,9 @@
-experimental windows and mac builds, standalone and vst3. only the linux version is properly tested, so if something breaks dm `.shiny.umbreon.` on discord
+standalone and vst3 for linux, windows and mac. windows and mac are experimental, only the linux version is properly tested, so if something breaks dm `.shiny.umbreon.` on discord
+
+**linux** (x86_64, and aarch64 for arm)
+- standalone: download the `.AppImage`, make it executable (`chmod +x`) and run it. needs pipewire and a system from about 2023 or newer
+- vst3: unzip `osci-vst3-linux` and put `osci.vst3` in `~/.vst3`. needs cairo and libepoxy, which most desktops already have
+- the aarch64 builds are new and nobody has used them on a real arm pc yet
 
 **windows** (10 or 11, 64 bit)
 - standalone: unzip and run `osci.exe`. windows might say it doesnt know the app: more info > run anyway
@@ -10,6 +15,4 @@ experimental windows and mac builds, standalone and vst3. only the linux version
 - vst3: put `osci.vst3` in `~/Library/Audio/Plug-Ins/VST3`
 - macs cant listen to whats playing on their own, that needs [blackhole](https://github.com/ExistentialAudio/BlackHole). opening files, the mic and the vst3 work without it
 
-recording video needs `ffmpeg` installed on both
-
-on linux: get the source and `make install` (and `make install-vst3` with steinbergs vst3 sdk)
+recording video needs `ffmpeg` installed on all of them

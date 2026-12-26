@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
     }
     st.clamp();
 
-    SDL_SetAppMetadata("osci", "1.0", "osci");
+    SDL_SetAppMetadata("osci", "0.1", "osci");
     if (!shot.empty()) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");

@@ -19,6 +19,7 @@ install: osci
 	sed 's|@BIN@|$(PREFIX)/bin/osci|' osci.desktop.in > $(DESTDIR)$(PREFIX)/share/applications/osci.desktop
 
 # VST3 plug-in. Needs Steinberg's SDK (sources only).
+ARCH ?= $(shell uname -m)
 VST3_SDK ?= $(HOME)/external/vst3sdk
 VST3_DIR ?= $(HOME)/.vst3/vst3
 VPKGS = epoxy cairo x11
@@ -31,9 +32,9 @@ VSDK = base/source/baseiids base/source/fbuffer base/source/fdebug base/source/f
 VOBJ = $(VSDK:%=build/vst/sdk/%.o) $(patsubst %,build/vst/%.o,tap crt panel platform recorder scope shape generator osci_vst window_x11)
 VFLAGS = -O3 -g -std=c++20 -fPIC -fvisibility=hidden -DRELEASE=1 -DNDEBUG -I$(VST3_SDK)
 
-vst3: build/osci.vst3/Contents/x86_64-linux/osci.so
+vst3: build/osci.vst3/Contents/$(ARCH)-linux/osci.so
 
-build/osci.vst3/Contents/x86_64-linux/osci.so: $(VOBJ)
+build/osci.vst3/Contents/$(ARCH)-linux/osci.so: $(VOBJ)
 	@mkdir -p $(@D)
 	$(CXX) -shared -Wl,-z,nodelete -Wl,--version-script=vst/exports.map -Wl,--no-undefined -o $@ $^ $$(pkg-config --libs $(VPKGS)) -pthread
 
@@ -50,7 +51,7 @@ build/vst/%.o: vst/%.cpp $(wildcard src/*.h) $(wildcard vst/*.h) Makefile
 	$(CXX) $(VFLAGS) -Wall -Wextra -Wno-missing-field-initializers -Isrc $$(pkg-config --cflags $(VPKGS)) -c -o $@ $<
 
 install-vst3: vst3
-	install -Dm755 build/osci.vst3/Contents/x86_64-linux/osci.so $(VST3_DIR)/osci.vst3/Contents/x86_64-linux/osci.so
+	install -Dm755 build/osci.vst3/Contents/$(ARCH)-linux/osci.so $(VST3_DIR)/osci.vst3/Contents/$(ARCH)-linux/osci.so
 
 uninstall:
 	rm -f $(PREFIX)/bin/osci $(PREFIX)/share/applications/osci.desktop $(PREFIX)/share/icons/hicolor/scalable/apps/osci.svg

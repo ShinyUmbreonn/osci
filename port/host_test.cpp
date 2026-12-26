@@ -15,6 +15,10 @@
 #include <thread>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__linux__)
+#include <X11/Xlib.h>
+#include <dlfcn.h>
+#include <unistd.h>
 #else
 #import <Cocoa/Cocoa.h>
 #endif
@@ -54,6 +58,38 @@ static void click(int x, int y) {
     PostMessageW(c, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
 }
 static const char* kType = kPlatformTypeHWND;
+#elif defined(__linux__)
+static Display* dpy;
+static ::Window win;
+static void* open(int w, int h) {
+    dpy = XOpenDisplay(nullptr);
+    if (!dpy) return nullptr;
+    win = XCreateSimpleWindow(dpy, DefaultRootWindow(dpy), 0, 0, unsigned(w), unsigned(h), 0, 0, 0);
+    XMapWindow(dpy, win);
+    XSync(dpy, False);
+    return reinterpret_cast<void*>(win);
+}
+static void pump(double s) { usleep(useconds_t(s * 1e6)); }
+static void click(int x, int y) {
+    ::Window root, parent, *c = nullptr;
+    unsigned n = 0;
+    XQueryTree(dpy, win, &root, &parent, &c, &n);
+    if (!n) return;
+    for (int t : {ButtonPress, ButtonRelease}) {
+        XEvent e{};
+        e.xbutton.type = t;
+        e.xbutton.display = dpy;
+        e.xbutton.window = c[0];
+        e.xbutton.root = root;
+        e.xbutton.time = 1000;
+        e.xbutton.x = x; e.xbutton.y = y;
+        e.xbutton.button = 1;
+        XSendEvent(dpy, c[0], False, 0, &e);
+    }
+    XFlush(dpy);
+    XFree(c);
+}
+static const char* kType = kPlatformTypeX11EmbedWindowID;
 #else
 static NSWindow* win;
 static void* open(int w, int h) {
@@ -84,6 +120,13 @@ int main(int argc, char** argv) {
     if (!m) { printf("error %lu\n", GetLastError()); return 1; }
     if (auto f = reinterpret_cast<bool (*)()>(reinterpret_cast<void*>(GetProcAddress(m, "InitDll")))) f();
     auto get = reinterpret_cast<Factory>(reinterpret_cast<void*>(GetProcAddress(m, "GetPluginFactory")));
+#elif defined(__linux__)
+    void* m = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    check(m != nullptr, "loads");
+    if (!m) { puts(dlerror()); return 1; }
+    auto entry = reinterpret_cast<bool (*)(void*)>(dlsym(m, "ModuleEntry"));
+    check(entry && entry(m), "ModuleEntry");
+    auto get = reinterpret_cast<Factory>(dlsym(m, "GetPluginFactory"));
 #else
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, (const UInt8*)argv[1], (CFIndex)strlen(argv[1]), true);
     CFBundleRef b = CFBundleCreate(nullptr, url);
@@ -150,7 +193,7 @@ int main(int argc, char** argv) {
         check(changed, "draws, and a click arrives");
         ViewRect z(0, 0, 800, 560);
         v->onSize(&z);
-        pump(argc > 2 ? atof(argv[2]) : .5);
+        pump(argc > 2 ? std::stod(argv[2]) : .5);
         v->removed();
         v->release();
         check(true, "closes");

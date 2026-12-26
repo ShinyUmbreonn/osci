@@ -1,4 +1,4 @@
-# Experimental Windows and macOS builds. A tag v* also puts them up as a pre-release.
+# Builds for Linux, Windows and macOS (the last two experimental). A tag v* also puts them up as a pre-release.
 name: build
 on:
   push:
@@ -15,6 +15,26 @@ env:
   VST3_COMMIT: 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
 
 jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-latest }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: get the VST3 SDK
+        run: |
+          git clone -q https://github.com/steinbergmedia/vst3sdk ~/vst3sdk && git -C ~/vst3sdk checkout -q $VST3_COMMIT
+          git -C ~/vst3sdk submodule update --init --depth 1 base pluginterfaces public.sdk
+      - run: docker run --rm -v "$PWD:/src" -v ~/vst3sdk:/sdk:ro -e VST3_SDK=/sdk debian:12 sh /src/port/build-linux.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: "osci-linux-${{ matrix.arch }}", path: "out/osci-*" }
+      - uses: actions/upload-artifact@v4
+        with: { name: "shot-linux-${{ matrix.arch }}", path: "out/shot-*.png" }
+
   windows:
     runs-on: ubuntu-latest
     container: archlinux:latest
@@ -104,6 +124,9 @@ jobs:
           ditto -c -k --keepParent out/osci out/osci-macos.zip
       - uses: actions/upload-artifact@v4
         with: { name: osci-macos, path: "out/*.zip" }
+      - run: cp build/arm64/host_test out/host_test_arm64
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-test, path: out/host_test_arm64 }
       - name: try it
         run: |
           out/osci/osci.app/Contents/MacOS/osci --fresh --pattern 1 --size 1000x660 --shot shot-macos.png
@@ -113,9 +136,27 @@ jobs:
         if: always()
         with: { name: shot-macos, path: shot-macos.png }
 
+  macos-try-arm:   # Apple silicon machines are often all taken, so nothing waits for this
+    needs: macos
+    runs-on: macos-15
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: osci-macos }
+      - uses: actions/download-artifact@v4
+        with: { name: mac-test }
+      - run: |
+          uname -m
+          ditto -x -k osci-macos.zip . && chmod +x host_test_arm64
+          osci/osci.app/Contents/MacOS/osci --fresh --pattern 1 --size 1000x660 --shot shot-macos-arm64.png
+          ./host_test_arm64 "$PWD/osci/osci.vst3"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shot-macos-arm64, path: shot-macos-arm64.png }
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, windows-try, macos]
+    needs: [linux, windows, windows-try, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,4 +165,4 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { pattern: osci-*, merge-multiple: true }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "$GITHUB_REF_NAME" osci-windows.zip osci-macos.zip --prerelease --title "osci ${GITHUB_REF_NAME#v} (experimental)" --notes-file port/release-notes.md
+        run: gh release create "$GITHUB_REF_NAME" osci-*.zip osci-*.AppImage --prerelease --title "osci ${GITHUB_REF_NAME#v} (experimental)" --notes-file port/release-notes.md
