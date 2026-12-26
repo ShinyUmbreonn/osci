@@ -274,13 +274,20 @@ void Panel::paintStatus() {
     cairo_paint(c);
     rgb(c, .97, .97, .94);
     text(c, "osci", M, 36, 28, 0, true);
+    if (*suffix) {
+        double x, y;
+        cairo_get_current_point(c, &x, &y);  // right behind the name
+        rgb(c, .33, .33, .33);
+        text(c, suffix, x - .8, 36, 18, 0, false);
+    }
+    const double room = *suffix ? 172 : 200;
     cairo_arc(c, W - M - 4, 20, 4, 0, 2 * M_PI);
     if (ok_) rgb(c, .45, .95, .55); else rgb(c, .85, .35, .25);
     cairo_fill(c);
     rgb(c, .86, .88, .88);
-    text(c, st1_, W - M - 14, 24, 10, 1, false, 190);
+    text(c, st1_, W - M - 14, 24, 10, 1, false, room - 10);
     rgb(c, .62, .67, .69);
-    text(c, st2_, W - M, 40, 9.5, 1, false, 200);
+    text(c, st2_, W - M, 40, 9.5, 1, false, room);
     cairo_restore(c);
 }
 

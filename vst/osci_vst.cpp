@@ -117,6 +117,7 @@ private:
         win.begin();
         Scope scope;
         scope.testSource = 1;
+        scope.panel.suffix = "vst";
         scope.init();
         scope.panel.section("INPUT");
         scope.panel.select("SOURCE", &scope.st.source, {"TRACK", "TEST SIGNAL"});

@@ -33,6 +33,7 @@ public:
     bool drag(float dy, bool fine);
     void release();
     bool wheel(float x, float y, float dir, bool fine);
+    const char* suffix = "";  // small print after the name
     bool close() { return open_ >= 0 && (open_ = -1, dirtyAll_ = true); }  // an open menu
     void hover(float x, float y);
 
