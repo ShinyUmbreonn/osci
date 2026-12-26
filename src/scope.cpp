@@ -135,6 +135,8 @@ void Scope::init() {
 
 void Scope::say(std::string m) { message_ = std::move(m); messageUntil_ = seconds() + 4; }
 const std::string* Scope::message() {
+    static const std::string typing = "type, drag, scroll to size. enter: done";
+    if (caption.typing) return &typing;
     if (!message_.empty() && seconds() < messageUntil_) return &message_;
     if (!rec_.active()) return nullptr;
     char b[32];
@@ -364,6 +366,7 @@ void Scope::addControls(std::function<void()> openFile) {
     panel.toggle("BURN", &st.burn);
     panel.button("NEW TUBE", [this] { crt.newTube(); });
     panel.button("ERASE", [this] { crt.erase(); });
+    if (openFile) panel.toggle("TEXT", &caption.typing);  // the plug-in has no keyboard
     panel.endRow();
     if (openFile) panel.button("OPEN FILE", openFile);
     panel.button("FIT", [this] { fit(); });
@@ -393,12 +396,16 @@ void Scope::draw(int fbo, bool exposed) {
     float k = .3f + .7f * std::sqrt(st.room);
     glClearColor(.052f * k, .055f * k, .060f * k, 1);
     glClear(GL_COLOR_BUFFER_BIT);
+    crt.caption = caption.texture();
+    crt.cursor = caption.typing && std::fmod(seconds(), 1.) < .55;  // on screen only, not in photos and films
     crt.draw(fbo, tube_.x, ph - tube_.y - tube_.h, tube_.w, tube_.h, st.crt(), exposed);
+    crt.cursor = false;
     if (st.panel) panel.draw(fbo, pw - panelW, ph);
 }
 
 void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
     bool exposing = crt.exposing();
+    crt.caption = caption.texture();
     if (exposing && hold) hold = false, panel.invalidate();  // a photo needs a running beam
     AmpSettings a = st.amp();
     beam_.clear();
@@ -438,6 +445,7 @@ void Scope::drawTo(float px, float py) {
 
 bool Scope::down(float x, float y, int clicks, bool right) {
     lastX_ = x; lastY_ = y;
+    if (caption.typing && overTube(x)) return right || (placing_ = true);
     if (right) return turning_ = overTube(x) && st.solid();
     if (st.panel && overTube(x) && panel.close()) return true;
     if (st.panel && !overTube(x)) {
@@ -457,7 +465,8 @@ bool Scope::down(float x, float y, int clicks, bool right) {
 bool Scope::move(float x, float y, float dy, bool fine) {
     const float dx = x - lastX_, ty = y - lastY_;
     lastX_ = x; lastY_ = y;
-    if (turning_) {
+    if (placing_) caption.move(dx / float(tube_.w), ty / float(tube_.h));
+    else if (turning_) {
         depth_.yaw += dx * .008f;
         depth_.pitch = std::clamp(depth_.pitch + ty * .008f, -1.5f, 1.5f);
     } else if (drawing_ && !strokes.empty()) drawTo(x, y);
@@ -470,12 +479,13 @@ bool Scope::move(float x, float y, float dy, bool fine) {
 }
 
 void Scope::up() {
-    dragging_ = drawing_ = turning_ = false;
+    dragging_ = drawing_ = turning_ = placing_ = false;
     panel.release();
 }
 
 void Scope::wheel(float x, float y, float d, bool fine) {
     if (st.panel && !overTube(x)) panel.wheel(x - float(pw - panelW), y, d, fine);
+    else if (caption.typing) caption.grow(fine ? d * .25f : d);
     else {
         st.gain = std::clamp(st.gain + d * (fine ? .004f : .02f), 0.f, 1.f);
         panel.invalidate();

@@ -211,6 +211,7 @@ private:
             if (scope.st.sync && !synced) sync.adopt(scope.st), scope.panel.invalidate();
             else if (scope.st.sync && sync.poll(scope.st)) scope.panel.invalidate();
             synced = scope.st.sync;
+            if (synced) scope.caption.sync();
             win.events(events);
             for (const WinEvent& e : events) {
                 const float dy = e.y - my;

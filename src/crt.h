@@ -45,6 +45,10 @@ public:
     // Where the beam must be aimed (div) to land on a point of the glass, given as 0..1 from its top left.
     static void aim(float u, float v, const CrtSettings&, float& x, float& y);
 
+    // Text printed behind the trace: red letters, green cursor (see Caption); 0 for none.
+    unsigned caption = 0;
+    bool cursor = false;
+
     void startExposure(float seconds) { shutter_ = seconds; exposed_ = 0; exposing_ = true; }
     bool exposing() const { return exposing_; }
     int width() const { return w_; }

@@ -187,8 +187,8 @@ void main(){ o = texture(t,uv)*w; }
 
 static const char* kGlassFs = R"(#version 410 core
 in vec2 uv; out vec4 o;
-uniform sampler2D light, glow;
-uniform float halo, scale, room, bright;
+uniform sampler2D light, glow, caption;
+uniform float halo, scale, room, bright, print, cursor;
 uniform vec3 filt;
 uniform vec2 half_, size;
 uniform float polar, curve, fit;
@@ -243,6 +243,10 @@ void main(){
   c += body*room*vig*filt*filt*polar;           // ...room light crosses it twice
   c *= (1.-.55*g)*thru;
   c += g*scale*scale*vec3(.55,.50,.42)*filt;
+  if (print > 0.) {                                  // under the scale, lit from its edge
+    vec2 k = textureLod(caption, vec2(.5,.5)+vec2(.5,-.5)*p/face, log2(max(1.,float(textureSize(caption,0).y)/size.y))).rg;
+    c += (print*k.r+.5*cursor*k.g)*vec3(.95,.97,1.)*filt*thru;
+  }
   c += shine*room*4.*vec3(.80,.90,1.)*polar;
   float m = max(c.r,max(c.g,c.b));
   c += max(m-1.,0.)*.10;                             // very bright areas wash out in the eye
@@ -631,6 +635,10 @@ void Crt::draw(int fbo, int x, int y, int w, int h, const CrtSettings& s, bool e
     glUniform1f(loc(pGlass_, "fit"), glassFit(curvature(s.bend)));
     glUniform1f(loc(pGlass_, "scale"), s.scale);
     glUniform1f(loc(pGlass_, "room"), s.room);
+    glUniform1i(loc(pGlass_, "caption"), 2);
+    glUniform1f(loc(pGlass_, "print"), caption ? .08f : 0.f);
+    glUniform1f(loc(pGlass_, "cursor"), cursor ? 1.f : 0.f);
+    if (caption) bindTex(2, caption);
     static const float F[][3] = {{1, 1, 1}, {1, .62f, .05f}, {.12f, .30f, 1}, {.15f, .95f, .22f}, {.38f, .38f, .38f}};
     glUniform3fv(loc(pGlass_, "filt"), 1, F[s.filter]);
     glUniform1f(loc(pGlass_, "polar"), s.filter == 4 ? .1f : 1.f);  // reflections cancelled

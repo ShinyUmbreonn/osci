@@ -1,6 +1,7 @@
 // The instrument itself: settings, drawing, front panel and tube, without a window.
 // Shared by the application and the VST3 plug-in. Coordinates are window pixels.
 #pragma once
+#include "caption.h"
 #include "crt.h"
 #include "panel.h"
 #include "recorder.h"
@@ -50,6 +51,7 @@ public:
     Generator gen;
     Crt crt;
     Panel panel;
+    Caption caption;
     bool hold = false;
     std::vector<std::vector<Frame>> strokes;
     int testSource = 2;     // the value of st.source that selects the generator
@@ -96,7 +98,7 @@ private:
     Amplifier amp_;
     std::vector<Beam> beam_;
     float peak_ = 0;  // recent signal peak, full scale = 1
-    bool dragging_ = false, drawing_ = false, turning_ = false, solidWas_ = false;
+    bool dragging_ = false, drawing_ = false, turning_ = false, placing_ = false, solidWas_ = false;
     float lastX_ = 0, lastY_ = 0;
     Sweep sweep_;
     Relief depth_;

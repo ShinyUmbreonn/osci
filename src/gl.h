@@ -22,7 +22,7 @@ inline void loadGl() {}
     X(DELETEFRAMEBUFFERS, DeleteFramebuffers) X(DELETESHADER, DeleteShader) \
     X(DRAWARRAYSINSTANCED, DrawArraysInstanced) X(DRAWBUFFERS, DrawBuffers) \
     X(ENABLEVERTEXATTRIBARRAY, EnableVertexAttribArray) X(FRAMEBUFFERTEXTURE2D, FramebufferTexture2D) \
-    X(GENBUFFERS, GenBuffers) X(GENFRAMEBUFFERS, GenFramebuffers) X(GENVERTEXARRAYS, GenVertexArrays) \
+    X(GENERATEMIPMAP, GenerateMipmap) X(GENBUFFERS, GenBuffers) X(GENFRAMEBUFFERS, GenFramebuffers) X(GENVERTEXARRAYS, GenVertexArrays) \
     X(GETPROGRAMINFOLOG, GetProgramInfoLog) X(GETPROGRAMIV, GetProgramiv) X(GETSHADERINFOLOG, GetShaderInfoLog) \
     X(GETSHADERIV, GetShaderiv) X(GETUNIFORMLOCATION, GetUniformLocation) X(LINKPROGRAM, LinkProgram) \
     X(MAPBUFFERRANGE, MapBufferRange) X(SHADERSOURCE, ShaderSource) X(UNIFORM1F, Uniform1f) \

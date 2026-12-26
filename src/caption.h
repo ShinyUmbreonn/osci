@@ -1,0 +1,28 @@
+// Text on the glass, behind the trace: a song's name, say. Kept in a file beside the
+// settings, so that the plug-in shows what was typed in the application.
+#pragma once
+#include <string>
+
+class Caption {
+public:
+    static constexpr int W = 1600, H = 1280;  // texture covering the faceplate
+    bool typing = false;                      // goes on and off through the panel's TEXT button
+
+    void type(const std::string& s);          // UTF-8, pasted text included
+    void backspace();
+    void set(const std::string& s);
+    void move(float dx, float dy);            // in tube widths and heights
+    void grow(float steps);
+    void sync();                              // call often: stores it once typed, and picks up another copy's
+    bool empty() const { return text_.empty(); }
+    unsigned texture();                       // red: text, green: cursor. 0: nothing to show. Needs the GL context
+
+private:
+    std::string text_;
+    float x_ = .5f, y_ = .5f, size_ = 1;      // centre, 0..1 from the top left
+    unsigned tex_ = 0;
+    bool dirty_ = true, wasTyping_ = false;
+    long long stamp_ = 0;
+    double next_ = 0;
+    void paint();
+};

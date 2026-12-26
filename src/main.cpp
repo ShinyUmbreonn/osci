@@ -22,6 +22,7 @@ static void usage() {
          "    --pattern N                 test pattern 1-6 (implies --source test)\n"
          "    --sound                     play the test pattern through the speakers too\n"
          "    --set NAME=VALUE            override a setting, names as in the settings file\n"
+         "    --text \"SONG NAME\"         put text behind the trace\n"
          "    --fresh                     ignore saved settings, and leave them alone\n"
          "    --5103n                     look of a Tektronix 5103N\n"
          "    --fullscreen\n"
@@ -39,7 +40,8 @@ int main(int argc, char** argv) {
     Settings& st = scope.st;
     Panel& panel = scope.panel;
     bool& hold = scope.hold;
-    std::string target, shot, setErr;
+    std::string target, shot, setErr, caption;
+    bool hasCaption = false;
     std::vector<std::string> sets;
     std::vector<std::string> files;
     double startAt = 0;
@@ -62,6 +64,7 @@ int main(int argc, char** argv) {
         else if (a == "--sound") sound = true;
         else if (a == "--set") sets.push_back(next());
         else if (a == "--start") startAt = atof(next().c_str());
+        else if (a == "--text") caption = next(), hasCaption = true;
         else if (a == "--fresh") fresh = true;
         else if (a == "--5103n") tek = true;
         else if (a == "--fullscreen") full = true;
@@ -82,6 +85,8 @@ int main(int argc, char** argv) {
         st.read(f);
         sync.adopt(st);
     }
+    if (!fresh) scope.caption.sync();
+    if (hasCaption) scope.caption.set(caption);
     if (tek) st.tek5103N();
     if (st.source == 3) st.source = 0;
     if (!files.empty()) st.source = 3;
@@ -288,7 +293,24 @@ int main(int argc, char** argv) {
             case SDL_EVENT_DROP_COMPLETE:
                 if (!dropped.empty()) { files.swap(dropped); dropped.clear(); playTrack(0); }
                 break;
+            case SDL_EVENT_TEXT_INPUT:
+                if (scope.caption.typing) scope.caption.type(e.text.text);
+                break;
             case SDL_EVENT_KEY_DOWN: {
+                if (scope.caption.typing) {
+                    const SDL_Keycode key = e.key.key;
+                    const bool enter = key == SDLK_RETURN || key == SDLK_KP_ENTER;
+                    if (enter && (e.key.mod & SDL_KMOD_SHIFT)) scope.caption.type("\n");
+                    else if (enter || key == SDLK_ESCAPE) scope.caption.typing = false, panel.invalidate();
+                    else if (key == SDLK_BACKSPACE && (e.key.mod & SDL_KMOD_CTRL)) scope.caption.set("");
+                    else if (key == SDLK_BACKSPACE) scope.caption.backspace();
+                    else if (key == SDLK_V && (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
+                        char* clip = SDL_GetClipboardText();
+                        scope.caption.type(clip ? clip : "");
+                        SDL_free(clip);
+                    }
+                    break;
+                }
                 auto bump = [](float& v, float d) { v = std::clamp(v + d, 0.f, 1.f); };
                 SDL_Keycode k = e.key.key;
                 if (e.key.mod & SDL_KMOD_CTRL) { if (k == SDLK_Q) running = false; else if (k == SDLK_Z && scope.drawMode()) scope.undo(); break; }
@@ -339,6 +361,8 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (scope.caption.typing != SDL_TextInputActive(win)) scope.caption.typing ? SDL_StartTextInput(win) : SDL_StopTextInput(win);
+        if (!fresh) scope.caption.sync();
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);
         scope.layout(w, h);
@@ -380,7 +404,8 @@ int main(int argc, char** argv) {
             panel.setStatus(hold ? (file ? "PAUSED" : "HOLD") : a, b, ok);
         }
     }
-    if (!fresh) sync.save(st, true);
+    scope.caption.typing = false;
+    if (!fresh) sync.save(st, true), scope.caption.sync();
     scope.stopRecording();
     audio.close();
     SDL_GL_DestroyContext(gl);

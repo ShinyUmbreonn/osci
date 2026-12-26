@@ -27,7 +27,7 @@ if(APPLE)  # CMake drops repeated words, which breaks up "-framework X" pairs; n
 endif()
 find_path(MINIAUDIO_DIR miniaudio.h REQUIRED)
 
-add_library(core STATIC src/tap.cpp src/crt.cpp src/panel.cpp src/platform.cpp src/recorder.cpp src/scope.cpp
+add_library(core STATIC src/tap.cpp src/crt.cpp src/panel.cpp src/platform.cpp src/recorder.cpp src/scope.cpp src/caption.cpp
   src/shape.cpp src/generator.cpp)
 target_include_directories(core PUBLIC src ${CAIRO_STATIC_INCLUDE_DIRS})
 target_compile_options(core PRIVATE -Wall -Wextra -Wno-missing-field-initializers -ffast-math -fno-finite-math-only)
