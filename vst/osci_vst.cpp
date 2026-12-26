@@ -223,7 +223,7 @@ private:
                 }
                 if (resizing) {
                     if (e.kind == WinEvent::Up) resizing = false;
-                    else if (e.kind == WinEvent::Move) wantW_ = std::max(1, int(e.x + grabX)), wantH_ = std::max(1, int(e.y + grabY));
+                    if (e.kind == WinEvent::Up || e.kind == WinEvent::Move) wantW_ = std::max(1, int(e.x + grabX)), wantH_ = std::max(1, int(e.y + grabY));
                     continue;
                 }
                 switch (e.kind) {

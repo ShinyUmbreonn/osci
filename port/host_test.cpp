@@ -234,6 +234,7 @@ int main(int argc, char** argv) {
         ViewRect now;
         for (int i = 0; i < 120 && now.getWidth() != 900; i++) { pump(.25); v->getSize(&now); }
         check(frame.asked > 0 && now.getWidth() == 900 && now.getHeight() == 500, "dragging the corner resizes it");
+        printf("      %d x %d after %d requests\n", int(now.getWidth()), int(now.getHeight()), frame.asked);
         pump(argc > 2 ? std::stod(argv[2]) : .5);
         v->setFrame(nullptr);
         v->removed();
