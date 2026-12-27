@@ -68,7 +68,7 @@ P word(double t) {
 }
 }  // namespace
 
-static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, double length);
+static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, double length, bool pure);
 
 void Generator::render(int which, double dt, std::vector<Frame>& out) {
     double want = dt * Rate + carry_;
@@ -92,7 +92,7 @@ void Generator::render(int which, double dt, std::vector<Frame>& out) {
                     pong_.step(1 / 60.f, paddle);
                     pong_.strokes(lines_);
                     passes_ = pong_.pitch();
-                    game_ = trace(lines_, Rate / 60. / passes_);
+                    game_ = trace(lines_, Rate / 60. / passes_, true);
                 }
             }
             f = game_[gameAt_++];
@@ -122,14 +122,16 @@ void Generator::render(int which, double dt, std::vector<Frame>& out) {
 }
 
 void Generator::setDrawing(const std::vector<std::vector<Frame>>& strokes) {
-    std::vector<Frame> loop = trace(strokes, Rate / 60.);
+    std::vector<Frame> loop = trace(strokes, Rate / 60., false);
     std::lock_guard g(lock_);
     loop_.swap(loop);
 }
 
-// One pass over the strokes, about this many samples long.
-static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, double length) {
-    constexpr int Glide = 12;  // samples
+// One pass over the strokes, about this many samples long. pure: nothing but the two audio
+// channels, so the beam stays on while it hurries from stroke to stroke, and each stroke is
+// walked once, to end near the next.
+static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, double length, bool pure) {
+    const int Glide = pure ? 8 : 12;  // samples
     constexpr double MinLen = .03;  // so a single dot still gets some beam time
     std::vector<double> len;
     double total = 0;
@@ -154,7 +156,7 @@ static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, 
         std::vector<double> d{0};
         for (size_t i = 1; i < s.size(); i++) d.push_back(d.back() + std::hypot(s[i].l - s[i - 1].l, s[i].r - s[i - 1].r));
         for (size_t i = 0; i < n; i++) {
-            double u = (1 - std::abs(2. * double(i) / double(n) - 1)) * len[k];
+            double u = (pure ? double(i) / double(n - 1) : 1 - std::abs(2. * double(i) / double(n) - 1)) * len[k];
             size_t j = size_t(std::upper_bound(d.begin(), d.end(), u) - d.begin());
             if (j >= s.size()) { loop.push_back(s.back()); continue; }
             float f = float((u - d[j - 1]) / (d[j] - d[j - 1]));
@@ -173,7 +175,7 @@ static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, 
         for (int i = 1; i <= Glide; i++) {
             double u = double(i) / (Glide + 1);
             float e = float(u - sin(Tau * u) / Tau);
-            smooth.push_back({p.l + (q.l - p.l) * e, p.r + (q.r - p.r) * e, 0});  // beam off
+            smooth.push_back({p.l + (q.l - p.l) * e, p.r + (q.r - p.r) * e, pure ? 1.f : 0.f});  // beam off
         }
     }
     return smooth;

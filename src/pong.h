@@ -7,7 +7,7 @@
 
 class Pong {
 public:
-    static constexpr float W = .98f, H = .78f, Paddle = .13f;  // half the field, half a paddle
+    static constexpr float W = .96f, H = .76f, Paddle = .13f;  // half the field, half a paddle
     void step(float dt, float you);  // you: where your paddle should be
     void strokes(std::vector<std::vector<Frame>>& out) const;
     int pitch() const { return blip_ > 0 ? times_ : 1; }        // loops per 1/60 s: the sound of a hit

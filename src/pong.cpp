@@ -38,7 +38,7 @@ void Pong::step(float dt, float you) {
             sound(4, .07f);
         }
     }
-    if (std::abs(x_) > W + .1f) {
+    if (std::abs(x_) > .99f - Ball) {
         const int won = x_ > 0 ? 0 : 1;
         serve_ = won ? -1 : 1;  // towards whoever missed
         x_ = y_ = vx_ = vy_ = 0;
@@ -54,10 +54,12 @@ void Pong::strokes(std::vector<std::vector<Frame>>& out) const {
         const float y = H - .08f - float(i) * (2 * H - .16f - .1f) / 6;
         out.push_back({{0, y}, {0, y - .1f}});
     }
-    out.push_back({{-W, -H}, {W, -H}});
+    // Once around the field from below the net, so that the jumps are short.
+    out.push_back({{0, -H}, {W, -H}});
     out.push_back({{W - .05f, right_ - Paddle}, {W - .05f, right_ + Paddle}});
     out.push_back({{W, H}, {-W, H}});
     out.push_back({{-W + .05f, left_ + Paddle}, {-W + .05f, left_ - Paddle}});
+    out.push_back({{-W, -H}, {0, -H}});
     if (over_ <= 0 && (wait_ <= 0 || std::fmod(wait_, .3f) < .2f)) {
         const float b = Ball;
         out.push_back({{x_ - b, y_ - b}, {x_ + b, y_ - b}, {x_ + b, y_ + b}, {x_ - b, y_ + b}, {x_ - b, y_ - b}, {x_ + b, y_ + b}});
