@@ -186,6 +186,11 @@ in vec2 uv; out vec4 o; uniform sampler2D t; uniform float w;
 void main(){ o = texture(t,uv)*w; }
 )";
 
+static const char* kInkFs = R"(#version 410 core
+in vec2 uv; out vec4 o; uniform sampler2D caption; uniform vec2 ratio; uniform vec3 ink; uniform float lod;
+void main(){ o = vec4(ink*textureLod(caption, .5+vec2(.5,-.5)*(uv*2.-1.)*ratio, lod).r, 0); }
+)";
+
 static const char* kGlassFs = R"(#version 410 core
 in vec2 uv; out vec4 o;
 uniform sampler2D light, glow, caption;
@@ -323,6 +328,7 @@ void Crt::init() {
     pDown_ = buildProgram(kFullscreenVs, kDownFs);
     pUp_ = buildProgram(kFullscreenVs, kUpFs);
     pCopy_ = buildProgram(kFullscreenVs, kCopyFs);
+    pInk_ = buildProgram(kFullscreenVs, kInkFs);
     pGlass_ = buildProgram(kFullscreenVs, kGlassFs);
     glGenFramebuffers(1, &fbo_);
     glGenVertexArrays(1, &vao_);
@@ -359,6 +365,7 @@ void Crt::resize(int w, int h) {
     make(light_, w, h, GL_RGBA16F, GL_LINEAR);
     make(eye_, w, h, GL_RGBA32F, GL_LINEAR);
     make(expo_, w, h, GL_RGBA32F, GL_LINEAR);
+    make(mixed_, w, h, GL_RGBA16F, GL_LINEAR);
     for (auto& t : state_) make(t, w, h, GL_RGBA32F, GL_NEAREST);
     for (auto& t : burn_) make(t, w, h, GL_R32F, GL_NEAREST);
     for (auto& t : mip_) glDeleteTextures(1, &t.id);
@@ -631,6 +638,29 @@ void Crt::bloom(unsigned src) {  // light scattered inside the faceplate
 
 void Crt::draw(int fbo, int x, int y, int w, int h, const CrtSettings& s, bool exposed) {
     unsigned src = exposed ? expo_.id : eye_.id;
+    const bool glows = caption && inkGlows;
+    if (glows) {  // add the letters to the beam's light
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        glBindVertexArray(empty_);
+        attach({mixed_.id});
+        glViewport(0, 0, w_, h_);
+        glUseProgram(pCopy_);
+        bindTex(0, src);
+        glUniform1i(loc(pCopy_, "t"), 0);
+        glUniform1f(loc(pCopy_, "w"), 1);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glUseProgram(pInk_);
+        bindTex(0, caption);
+        glUniform1i(loc(pInk_, "caption"), 0);
+        glUniform2f(loc(pInk_, "ratio"), HalfW * 1.07f / 5.35f, HalfH * 1.07f / 4.28f);  // to the faceplate, see kGlassFs
+        glUniform1f(loc(pInk_, "lod"), std::max(0.f, std::log2(1280.f / float(h_))));
+        glUniform3f(loc(pInk_, "ink"), ink[0] / s.bright, ink[1] / s.bright, ink[2] / s.bright);  // has its own knob
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_BLEND);
+        src = mixed_.id;
+    }
     bloom(src);
     glBindFramebuffer(GL_FRAMEBUFFER, unsigned(fbo));
     glViewport(x, y, w, h);
@@ -647,7 +677,7 @@ void Crt::draw(int fbo, int x, int y, int w, int h, const CrtSettings& s, bool e
     glUniform1f(loc(pGlass_, "room"), s.room);
     glUniform1i(loc(pGlass_, "caption"), 2);
     glUniform1f(loc(pGlass_, "print"), caption ? 1.f : 0.f);
-    glUniform3fv(loc(pGlass_, "ink"), 1, ink);
+    glUniform3f(loc(pGlass_, "ink"), glows ? 0 : ink[0], glows ? 0 : ink[1], glows ? 0 : ink[2]);
     glUniform1f(loc(pGlass_, "cursor"), cursor ? 1.f : 0.f);
     if (caption) bindTex(2, caption);
     glUniform3fv(loc(pGlass_, "filt"), 1, kFilterColors[s.filter]);

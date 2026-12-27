@@ -21,14 +21,16 @@ add_compile_definitions(_USE_MATH_DEFINES NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WI
 find_package(SDL3 CONFIG REQUIRED)
 find_package(SndFile CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(CAIRO REQUIRED cairo)
+pkg_check_modules(CAIRO REQUIRED cairo cairo-ft freetype2)
 if(APPLE)  # CMake drops repeated words, which breaks up "-framework X" pairs; named below instead
   list(FILTER CAIRO_STATIC_LDFLAGS INCLUDE REGEX "^-[lL]")
 endif()
 find_path(MINIAUDIO_DIR miniaudio.h REQUIRED)
 
-add_library(core STATIC src/tap.cpp src/crt.cpp src/panel.cpp src/platform.cpp src/recorder.cpp src/scope.cpp src/caption.cpp
+add_library(core STATIC src/tap.cpp src/crt.cpp src/panel.cpp src/platform.cpp src/recorder.cpp src/scope.cpp src/caption.cpp src/font.cpp
   src/shape.cpp src/generator.cpp src/pong.cpp)
+file(GLOB FONT_FILES fonts/*.ttf)
+set_source_files_properties(src/font.cpp PROPERTIES COMPILE_DEFINITIONS "FONTS=\"${CMAKE_SOURCE_DIR}/fonts\"" OBJECT_DEPENDS "${FONT_FILES}")
 target_include_directories(core PUBLIC src ${CAIRO_STATIC_INCLUDE_DIRS})
 target_compile_options(core PRIVATE -Wall -Wextra -Wno-missing-field-initializers -ffast-math -fno-finite-math-only)
 target_link_directories(core PUBLIC ${CAIRO_STATIC_LIBRARY_DIRS})

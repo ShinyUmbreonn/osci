@@ -1,4 +1,5 @@
 #include "scope.h"
+#include "font.h"
 #include "platform.h"
 #include <algorithm>
 #include <cairo.h>
@@ -434,9 +435,10 @@ void Scope::addControls(std::function<void()> openFile) {
     panel.page(2);  // on view while the text behind the beam is being edited
     panel.section("TEXT", 0);
     Caption::Look& look = caption.look;
-    panel.choose("FONT", fontNames, [&look] { return look.font.empty() ? std::string("default") : look.font; }, [&look](const std::string& n) { look.font = n == "default" ? "" : n; });
+    panel.choose("FONT", fontNames, [&look] { return look.font.empty() ? std::string(kDefaultFont) : look.font; }, [&look](const std::string& n) { look.font = n == kDefaultFont ? "" : n; });
     panel.select("STYLE", &look.style, {"BOLD", "REGULAR", "BOLD ITALIC", "ITALIC"});
     panel.color("COLOR", [&look](float* v) { std::copy_n(look.color, 3, v); }, [&look](const float* v) { std::copy_n(v, 3, look.color); });
+    panel.select("GLOW", &look.glow, {"OFF", "BEAM COLOR", "OWN COLOR"});
     panel.knob("BRIGHT", &look.bright, .5f, [&look] { return fmt("%.0f %%", look.bright * 100); });
     panel.knob("SIZE", &look.size, .5777f, [&look] { return fmt("x%.2g", Caption::scaleOf(look.size)); });
     panel.knob("TILT", &look.tilt, .5f, [&look] { return fmt("%+.0f°", (look.tilt - .5) * 180); }, true);
@@ -452,7 +454,7 @@ void Scope::addControls(std::function<void()> openFile) {
 const std::string& Scope::themeFont() {
     if (!std::equal(fontIs_, fontIs_ + 2, st.ui.font)) {
         std::copy_n(st.ui.font, 2, fontIs_);
-        fontName_ = "default";
+        fontName_ = kDefaultFont;
         for (auto& n : fontNames()) {
             int h[2];
             Theme::hash(n, h);
@@ -511,7 +513,7 @@ void Scope::draw(int fbo, bool exposed) {
     glClearColor(.052f * k, .055f * k, .060f * k, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     crt.caption = caption.texture();
-    caption.ink(crt.ink);
+    caption.ink(crt.ink, st.phosphor), crt.inkGlows = caption.look.glow;
     crt.cursor = caption.typing && std::fmod(seconds(), 1.) < .55;  // on screen only, not in photos and films
     crt.draw(fbo, tube_.x, ph - tube_.y - tube_.h, tube_.w, tube_.h, st.crt(), exposed);
     crt.cursor = false;
@@ -522,7 +524,7 @@ void Scope::draw(int fbo, bool exposed) {
 void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
     bool exposing = crt.exposing();
     crt.caption = caption.texture();
-    caption.ink(crt.ink);
+    caption.ink(crt.ink, st.phosphor), crt.inkGlows = caption.look.glow;
     if (exposing && hold) hold = false, panel.invalidate();  // a photo needs a running beam
     if (gameMode() && !gameWas_) say(panel.keyboard ? "mouse or arrow keys, space pauses" : "move the mouse to play");
     gameWas_ = gameMode();

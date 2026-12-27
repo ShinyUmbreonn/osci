@@ -3,7 +3,8 @@
   "version": "0.2.0",
   "dependencies": [
     { "name": "sdl3", "default-features": false },
-    { "name": "cairo", "default-features": false },
+    { "name": "cairo", "default-features": false, "features": ["freetype"] },
+    { "name": "freetype", "default-features": false },
     "libsndfile",
     "miniaudio"
   ]

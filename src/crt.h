@@ -53,6 +53,7 @@ public:
     unsigned caption = 0;
     bool cursor = false;
     float ink[3] = {0, 0, 0};  // the light of its letters
+    bool inkGlows = false;     // it is scattered in the glass as the beam's is
 
     void startExposure(float seconds) { shutter_ = seconds; exposed_ = 0; exposing_ = true; }
     bool exposing() const { return exposing_; }
@@ -62,10 +63,10 @@ public:
 private:
     struct Tex { unsigned id = 0; int w = 0, h = 0; };
     int w_ = 0, h_ = 0, cur_ = 0;
-    Tex deposit_, light_, eye_, expo_, state_[2], burn_[2];
+    Tex deposit_, light_, eye_, expo_, mixed_, state_[2], burn_[2];
     std::vector<Tex> mip_;
     unsigned fbo_ = 0, vao_ = 0, empty_ = 0, vbo_ = 0;
-    unsigned pBeam_ = 0, pEmit_ = 0, pDown_ = 0, pUp_ = 0, pGlass_ = 0, pCopy_ = 0;
+    unsigned pBeam_ = 0, pEmit_ = 0, pDown_ = 0, pUp_ = 0, pGlass_ = 0, pCopy_ = 0, pInk_ = 0;
     size_t vboCap_ = 0;
     Beam last_{0, 0, 0, 0};
     std::vector<Beam> buf_;

@@ -16,14 +16,14 @@ struct Theme {
     int mode = Stock;
     enum { Title, Sentence, Upper, Lower };
     int letters = Lower;
-    // The panel's font. Settings are numbers, so its name is kept as two hashes; 0: default.
+    // The panel's font. Settings are numbers, so its name is kept as two hashes; 0: the default, Nunito.
     int font[2] = {0, 0};
     int style = 0;  // default (labels bold, the rest not), regular, bold, italic, bold italic
     static void hash(const std::string& name, int* h) {
         unsigned a = 2166136261u, b = 5381;
         for (char c : name) a = (a ^ static_cast<unsigned char>(c)) * 16777619u, b = b * 33 + static_cast<unsigned char>(c);
         h[0] = int(a % 999983) + 1, h[1] = int(b % 999979) + 1;  // six digits survive being written
-        if (name == "default") h[0] = h[1] = 0;
+        if (name == "Nunito") h[0] = h[1] = 0;
     }
     float back[3] = {.585f, .25f, .157f}, accent[3] = {.1135f, .495f, .95f};
 };

@@ -98,7 +98,7 @@ private:
     int page_ = 0, shown_ = 0;            // being filled, on view
     double tone_[Tones][3];
     void use(Tone t, double a = 1);
-    std::string font_ = "default";
+    std::string font_ = "Nunito";
     int style_ = 0;
     // align: 0 left, .5 centre, 1 right; shrinks to fit maxW
     void text(cairo_t* c, std::string s, double x, double y, double size, double align, bool bold, double maxW = 1e9) const;

@@ -27,7 +27,7 @@ make -j"$(nproc)" vst3 VST3_SDK="$VST3_SDK" > "$W/vst.log" || { tail -40 "$W/vst
 rm -rf "$W/AppDir"
 make install PREFIX=/usr DESTDIR="$W/AppDir" > /dev/null
 sed 's|@BIN@|osci|' osci.desktop.in > "$W/AppDir/usr/share/applications/osci.desktop"
-mkdir -p "$W/AppDir/usr/share/doc/osci" && cp LICENSE "$W/AppDir/usr/share/doc/osci/"
+mkdir -p "$W/AppDir/usr/share/doc/osci" && cp LICENSE "$W/AppDir/usr/share/doc/osci/" && cp fonts/OFL.txt "$W/AppDir/usr/share/doc/osci/Nunito-LICENSE.txt"
 [ -e "$W/linuxdeploy" ] || curl -fsSL -o "$W/linuxdeploy" https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$A.AppImage
 chmod +x "$W/linuxdeploy"
 # PipeWire's library must match the plug-ins and settings of the system it runs on, so that one stays outside.
@@ -36,7 +36,7 @@ LDAI_OUTPUT="osci-$A.AppImage" OUTPUT="osci-$A.AppImage" "$W/linuxdeploy" --appd
 mv "osci-$A.AppImage" out/
 ls "$W/AppDir/usr/lib"
 
-rm -rf "$W/zip" && mkdir -p "$W/zip/osci" && cp -r build/osci.vst3 LICENSE "$W/zip/osci/"
+rm -rf "$W/zip" && mkdir -p "$W/zip/osci" && cp -r build/osci.vst3 LICENSE "$W/zip/osci/" && cp fonts/OFL.txt "$W/zip/osci/Nunito-LICENSE.txt"
 strip --strip-debug "$W"/zip/osci/osci.vst3/Contents/*/osci.so
 rm -f "out/osci-vst3-linux-$A.zip"; O=$PWD/out; (cd "$W/zip" && zip -qr "$O/osci-vst3-linux-$A.zip" osci)
 

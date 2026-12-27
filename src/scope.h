@@ -114,7 +114,7 @@ private:
     std::string message_, photoPath_;
     double messageUntil_ = 0;
     Theme shown_;           // the panel colours in use, whatever chose them
-    std::string fontName_ = "default";
+    std::string fontName_ = "Nunito";
     int fontIs_[2] = {0, 0};
     const std::string& themeFont();
     void paintTheme();
