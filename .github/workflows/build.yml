@@ -1,9 +1,9 @@
-# Builds for Linux, Windows and macOS (the last two experimental). A tag v* also puts them up as a pre-release.
+# Builds for Linux, Windows and macOS (the last two experimental). A tag such as 0.5 also puts them up as a pre-release of its own.
 name: build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["[0-9]*"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -162,7 +162,7 @@ jobs:
         with: { name: shot-macos-arm64, path: "shot-macos-arm64*.png" }
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/')
     needs: [linux, windows, windows-try, macos]
     runs-on: ubuntu-latest
     permissions:
@@ -172,7 +172,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { pattern: osci-*, merge-multiple: true }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: |   # a tag that already has a release, such as v0.x, gets the new version's files
+        run: |   # each version has its own tag; one pushed again gets the new files
           title="osci $(jq -r .version vcpkg.json | sed 's/\.0$//') (experimental)"
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" osci-*.zip osci-*.AppImage --clobber
