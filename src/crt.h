@@ -30,6 +30,10 @@ struct CrtSettings {
     float bend = 0;         // faceplate curvature, 0 flat .. 1
 };
 
+// Linear RGB of the lit phosphor, and what the filter lets through.
+void beamColor(int phosphor, float rgb[3]);
+extern const float kFilterColors[][3];
+
 class Crt {
 public:
     static constexpr float HalfW = 5, HalfH = 4;  // graticule: 10 x 8 divisions

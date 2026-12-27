@@ -10,7 +10,15 @@
 #include <string>
 #include <type_traits>
 
+// Colours of the front panel, as hue, saturation and value.
+struct Theme {
+    enum { Stock, Auto, Custom };
+    int mode = Stock;
+    float back[3] = {.585f, .25f, .157f}, accent[3] = {.1135f, .495f, .95f};
+};
+
 struct Settings {
+    Theme ui;
     int source = 0, pattern = 0, mode = 0, tube = 1, drive = 0, phosphor = 0, filter = 0;
     bool ac = false, invX = false, invY = false, swap = false, burn = false, store = false, joins = false, panel = true, sync = true, d3 = false;
     float gain = .5f, posX = .5f, posY = .5f, bw = 1, intensity = .5f, bright = .5f, focus = .5f, astig = .5f, rot = .5f,
@@ -24,11 +32,14 @@ struct Settings {
         f("intensity", intensity); f("brightness", bright); f("focus", focus); f("astig", astig); f("rotation", rot); f("persist", persist);
         f("halo", halo); f("scale", scale); f("room", room); f("bend", bend);
         f("time", timeDiv); f("3d", d3); f("depth", depth); f("spin", spin);
+        f("theme", ui.mode); f("backHue", ui.back[0]); f("backTint", ui.back[1]); f("backLight", ui.back[2]);
+        f("accentHue", ui.accent[0]); f("accentTint", ui.accent[1]); f("accentLight", ui.accent[2]);
     }
     void clamp() {
         auto c = [](int& v, int n) { v = std::clamp(v, 0, n - 1); };
-        c(source, 4); c(pattern, Generator::Count); c(mode, 4); c(tube, 3); c(drive, 2); c(phosphor, kPhosphorCount); c(filter, 5);
-        for (float* v : {&gain, &posX, &posY, &bw, &intensity, &bright, &focus, &astig, &rot, &persist, &halo, &scale, &room, &bend, &timeDiv, &depth, &spin})
+        c(source, 4); c(pattern, Generator::Count); c(mode, 4); c(tube, 3); c(drive, 2); c(phosphor, kPhosphorCount); c(filter, 5); c(ui.mode, 3);
+        for (float* v : {&gain, &posX, &posY, &bw, &intensity, &bright, &focus, &astig, &rot, &persist, &halo, &scale, &room, &bend, &timeDiv, &depth, &spin,
+                         &ui.back[0], &ui.back[1], &ui.back[2], &ui.accent[0], &ui.accent[1], &ui.accent[2]})
             *v = std::isfinite(*v) ? std::clamp(*v, 0.f, 1.f) : .5f;
     }
 

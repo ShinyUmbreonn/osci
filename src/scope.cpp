@@ -306,6 +306,13 @@ void Scope::fit() {
     st.posX = st.posY = .5f;
 }
 
+static void hsv(float h, float s, float v, double* c) {
+    for (int i = 0; i < 3; i++) {
+        const float k = std::fmod(float(5 - 2 * i) + h * 6, 6.f);
+        c[i] = v - v * s * std::clamp(std::min(k, 4 - k), 0.f, 1.f);
+    }
+}
+
 void Scope::addControls(std::function<void()> openFile) {
     panel.button("DRAW", [this] { startDraw(); });
     panel.button("UNDO", [this] { undo(); });
@@ -374,6 +381,45 @@ void Scope::addControls(std::function<void()> openFile) {
     panel.button("PHOTO", [this] { photo(); });
     panel.toggle("REC", &recording);
     panel.endRow();
+
+    panel.page(1);
+    panel.section("THEME", 0);
+    panel.select("COLORS", &st.ui.mode, {"STOCK", "AUTO", "CUSTOM"}, [this] {
+        static const char* n[] = {"slate and amber", "follows the beam and the filter", "yours, from the sliders below"};
+        return std::string(n[st.ui.mode]);
+    });
+    auto strips = [this](const char* title, float* v, const float* def, float shown) {
+        panel.section(title);
+        auto lit = [this] { return st.ui.mode == Theme::Custom; };
+        auto touched = [this] { st.ui.mode = Theme::Custom; };
+        panel.slider("HUE", v, def[0], [](float t, double* c) { hsv(t, .8f, .9f, c); }, lit, touched);
+        panel.slider("TINT", v + 1, def[1], [v, shown](float t, double* c) { hsv(v[0], t, std::max(shown, v[2]), c); }, lit, touched);
+        panel.slider("LIGHT", v + 2, def[2], [v](float t, double* c) { hsv(v[0], v[1], t, c); }, lit, touched);
+    };
+    static const Theme stock;
+    strips("BACKGROUND", st.ui.back, stock.back, .6f);
+    strips("HIGHLIGHTS", st.ui.accent, stock.accent, .6f);
+    panel.page(0);
+}
+
+void Scope::paintTheme() {
+    double back[3], accent[3];
+    if (st.ui.mode == Theme::Stock) return panel.colors(nullptr, nullptr);
+    if (st.ui.mode == Theme::Custom) {
+        hsv(st.ui.back[0], st.ui.back[1], st.ui.back[2], back);
+        hsv(st.ui.accent[0], st.ui.accent[1], st.ui.accent[2], accent);
+    } else {  // the filter, dark, and the beam as seen through it
+        float beam[3];
+        beamColor(st.phosphor, beam);
+        const float* f = kFilterColors[st.filter];
+        float top = 1e-6f;
+        for (int i = 0; i < 3; i++) top = std::max(top, beam[i] * f[i]);
+        for (int i = 0; i < 3; i++) {
+            back[i] = st.filter ? .2 * std::pow(f[i], 1 / 2.2) : 0;
+            accent[i] = std::pow(std::max(0.f, beam[i] * f[i] / top), 1 / 2.2);
+        }
+    }
+    panel.colors(back, accent);
 }
 
 void Scope::layout(int w, int h) {
@@ -400,6 +446,7 @@ void Scope::draw(int fbo, bool exposed) {
     crt.cursor = caption.typing && std::fmod(seconds(), 1.) < .55;  // on screen only, not in photos and films
     crt.draw(fbo, tube_.x, ph - tube_.y - tube_.h, tube_.w, tube_.h, st.crt(), exposed);
     crt.cursor = false;
+    paintTheme();
     if (st.panel) panel.draw(fbo, pw - panelW, ph);
 }
 
@@ -470,7 +517,7 @@ bool Scope::move(float x, float y, float dy, bool fine) {
         depth_.yaw += dx * .008f;
         depth_.pitch = std::clamp(depth_.pitch + ty * .008f, -1.5f, 1.5f);
     } else if (drawing_ && !strokes.empty()) drawTo(x, y);
-    else if (dragging_) panel.drag(dy, fine);
+    else if (dragging_) panel.drag(x - float(pw - panelW), dy, fine);
     else {
         if (st.panel) panel.hover(x - float(pw - panelW), y);
         return false;

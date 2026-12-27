@@ -19,17 +19,29 @@ void main(){ o = vec4(texture(t, vec2(uv.x,1.-uv.y)).rgb,1); }
 
 static constexpr float M = 14;  // side margin
 
-void Panel::section(const char* t) {
+void Panel::page(int n) {
+    endRow();
+    page_ = n;
+    cy_ = 54;
+}
+void Panel::go(int page) {
+    shown_ = page;
+    hot_ = open_ = active_ = -1;
+    dirtyAll_ = true;
+}
+void Panel::section(const char* t, int to) {
     endRow();
     cy_ += 6;
-    items_.push_back({Section, t, M, cy_, W - 2 * M, 16});
+    Item k{Section, t, M, cy_, W - 2 * M, 16};
+    k.to = to;
+    add(std::move(k));
     cy_ += 21;
     rowStart_ = items_.size();
 }
 void Panel::knob(const char* l, float* v, float def, std::function<std::string()> text) {
     Item k{Knob, l, 0, cy_, 0, 80};
     k.f = v; k.def = def; k.text = std::move(text);
-    items_.push_back(std::move(k));
+    add(std::move(k));
 }
 void Panel::alt(const char* l, float* v, float def, std::function<std::string()> text, std::function<bool()> when) {
     Item& k = items_.back();
@@ -39,25 +51,33 @@ void Panel::alt(const char* l, float* v, float def, std::function<std::string()>
 void Panel::menu(const char* l, std::function<std::vector<std::string>()> list, std::function<void(const std::string&)> pick) {
     Item k{Menu, l, 0, cy_, 0, 24};
     k.list = std::move(list); k.pick = std::move(pick);
-    items_.push_back(std::move(k));
+    add(std::move(k));
 }
 void Panel::select(const char* l, int* v, std::vector<std::string> o, std::function<std::string()> note) {
     endRow();
     Item k{Select, l, M, cy_, W - 2 * M, note ? 38.f : 24.f};
     k.i = v; k.options = std::move(o); k.text = std::move(note);
     cy_ += k.h + 4;
-    items_.push_back(std::move(k));
+    add(std::move(k));
+    rowStart_ = items_.size();
+}
+void Panel::slider(const char* l, float* v, float def, std::function<void(float, double*)> ramp, std::function<bool()> lit, std::function<void()> touched) {
+    endRow();
+    Item k{Slider, l, M, cy_, W - 2 * M, 24};
+    k.f = v; k.def = def; k.ramp = std::move(ramp); k.lit = std::move(lit); k.fn = std::move(touched);
+    cy_ += k.h + 4;
+    add(std::move(k));
     rowStart_ = items_.size();
 }
 void Panel::toggle(const char* l, bool* v) {
     Item k{Toggle, l, 0, cy_, 0, 24};
     k.b = v;
-    items_.push_back(std::move(k));
+    add(std::move(k));
 }
 void Panel::button(const char* l, std::function<void()> fn) {
     Item k{Button, l, 0, cy_, 0, 24};
     k.fn = std::move(fn);
-    items_.push_back(std::move(k));
+    add(std::move(k));
 }
 void Panel::endRow() {
     size_t n = items_.size() - rowStart_;
@@ -125,70 +145,144 @@ static void text(cairo_t* c, const std::string& s, double x, double y, double si
     cairo_show_text(c, s.c_str());
 }
 
-static constexpr double Bg[3] = {.118, .137, .157};
+void Panel::use(Tone t, double a) { rgb(cr_, tone_[t][0], tone_[t][1], tone_[t][2], a); }
+
+static double luminance(const double* c) { return .2126 * std::pow(c[0], 2.2) + .7152 * std::pow(c[1], 2.2) + .0722 * std::pow(c[2], 2.2); }
+static void mix(const double* a, const double* b, double t, double* o) { for (int i = 0; i < 3; i++) o[i] = std::clamp(a[i] + (b[i] - a[i]) * t, 0., 1.); }
+
+void Panel::colors(const double* back, const double* accent) {
+    static const double stock[Tones][3] = {
+        {.118, .137, .157}, {.055, .065, .075}, {.21, .24, .27}, {.27, .30, .33}, {.56, .72, .78}, {.86, .88, .88}, {.62, .67, .69}, {.97, .97, .94},
+        {.95, .80, .48}, {.10, .10, .08}, {.31, .33, .35}, {.40, .42, .44}, {.07, .08, .09}, {.13, .14, .155}, {.33, .33, .33}};
+    double t[Tones][3];
+    if (!back) std::copy(&stock[0][0], &stock[0][0] + Tones * 3, &t[0][0]);
+    else {
+        static const double black[3] = {0, 0, 0}, white[3] = {1, 1, 1};
+        const bool dark = luminance(back) < .18;
+        const double *far = dark ? white : black, *near = dark ? black : white;
+        auto from = [&](Tone o, double toFar) { mix(back, far, toFar, t[o]); };
+        // Moves a colour away from what it stands on until it can be read there.
+        auto readable = [&](Tone o, const double* c, Tone on, double want) {
+            for (double k = 0; k <= 1; k += .05) {
+                mix(c, far, k, t[o]);
+                const double a = luminance(t[o]) + .05, b = luminance(t[on]) + .05;
+                if (std::max(a, b) / std::min(a, b) >= want) break;
+            }
+        };
+        mix(back, near, 0, t[Back]);
+        mix(back, dark ? black : white, .5, t[Well]);
+        if (luminance(back) < .002) from(Well, .07);  // no room to go darker
+        from(Key, .11); from(KeyHot, .19); from(KnobTop, .22); from(KnobHot, .33);
+        mix(back, black, dark ? .45 : .2, t[KnobLow]);
+        from(Cap, .02); from(Faint, .25); from(Dim, .62); from(Ink, .86); from(Title, .96);
+        readable(Accent, accent, Back, 5);
+        double soft[3];
+        mix(accent, t[Dim], .35, soft);
+        readable(Rule, soft, Back, 3.5);
+        const bool lit = luminance(t[Accent]) > .18;
+        mix(t[Accent], lit ? black : white, .9, t[OnAccent]);
+    }
+    if (std::equal(&t[0][0], &t[0][0] + Tones * 3, &tone_[0][0])) return;
+    std::copy(&t[0][0], &t[0][0] + Tones * 3, &tone_[0][0]);
+    dirtyAll_ = true;
+}
 
 void Panel::paint(const Item& k, bool hot) {
     cairo_t* c = cr_;
     cairo_save(c);
     cairo_rectangle(c, k.x - 1, k.y - 1, k.w + 2, k.h + 2);
     cairo_clip(c);
-    rgb(c, Bg[0], Bg[1], Bg[2]);
+    use(Back);
     cairo_paint(c);
     double cx = k.x + k.w / 2;
     switch (k.kind) {
     case Section: {
-        rgb(c, .56, .72, .78);
+        use(Rule);
         text(c, k.label, k.x, k.y + 12, 10.5, 0, true);
         cairo_text_extents_t e;
         cairo_text_extents(c, k.label, &e);
         cairo_set_line_width(c, 1);
-        rgb(c, .56, .72, .78, .35);
+        use(Rule, .35);
         cairo_move_to(c, k.x + e.x_advance + 8, k.y + 8.5);
-        cairo_line_to(c, k.x + k.w, k.y + 8.5);
+        cairo_line_to(c, k.x + k.w - (k.to < 0 ? 0 : 17), k.y + 8.5);
+        cairo_stroke(c);
+        if (k.to >= 0) {  // forward to another page, or back to the first
+            const double x = k.x + k.w - 6.5, y = k.y + 8.5, d = k.to ? 6 : -6;
+            use(Rule, hot ? 1 : .6);
+            cairo_move_to(c, x + d, y);
+            cairo_line_to(c, x - d, y - 6);
+            cairo_line_to(c, x - d, y + 6);
+            cairo_close_path(c);
+            cairo_fill(c);
+        }
+        break;
+    }
+    case Slider: {
+        const double x = k.x + 78, w = k.w - 78, a = k.lit() ? 1 : .35;
+        use(Ink, a);
+        text(c, k.label, k.x, k.y + 16, 9.5, 0, true, 74);
+        cairo_pattern_t* g = cairo_pattern_create_linear(x, 0, x + w, 0);
+        for (int i = 0; i <= 24; i++) {
+            double q[3];
+            k.ramp(float(i) / 24, q);
+            cairo_pattern_add_color_stop_rgba(g, i / 24., q[0], q[1], q[2], a);
+        }
+        round(c, x, k.y + 5, w, 14, 3);
+        cairo_set_source(c, g);
+        cairo_fill_preserve(c);
+        cairo_pattern_destroy(g);
+        use(Ink, hot ? .6 : .3);
+        cairo_set_line_width(c, 1);
+        cairo_stroke(c);
+        round(c, x + 1 + *k.f * (w - 8), k.y + 2, 6, 20, 2);
+        rgb(c, 1, 1, 1, a);
+        cairo_fill_preserve(c);
+        rgb(c, 0, 0, 0, .7 * a);
         cairo_stroke(c);
         break;
     }
     case Knob: {
         const double y = k.y + 38, r = 17;
-        rgb(c, .86, .88, .88);
+        use(Ink);
         text(c, k.label, cx, k.y + 11, 9.5, .5, true, k.w);
         for (int i = 0; i <= 10; i++) {
             double a = M_PI * (.75 + 1.5 * i / 10);
-            rgb(c, .86, .88, .88, i % 5 ? .35 : .85);
+            use(Ink, i % 5 ? .35 : .85);
             cairo_set_line_width(c, 1.1);
             cairo_move_to(c, cx + cos(a) * (r + 3), y + sin(a) * (r + 3));
             cairo_line_to(c, cx + cos(a) * (r + 6), y + sin(a) * (r + 6));
             cairo_stroke(c);
         }
         cairo_pattern_t* g = cairo_pattern_create_linear(cx, y - r, cx, y + r);
-        cairo_pattern_add_color_stop_rgb(g, 0, hot ? .40 : .31, hot ? .42 : .33, hot ? .44 : .35);
-        cairo_pattern_add_color_stop_rgb(g, 1, .07, .08, .09);
+        const double *top = tone_[hot ? KnobHot : KnobTop], *low = tone_[KnobLow];
+        cairo_pattern_add_color_stop_rgb(g, 0, top[0], top[1], top[2]);
+        cairo_pattern_add_color_stop_rgb(g, 1, low[0], low[1], low[2]);
         cairo_arc(c, cx, y, r, 0, 2 * M_PI);
         cairo_set_source(c, g);
         cairo_fill(c);
         cairo_pattern_destroy(g);
         cairo_arc(c, cx, y, r - 4, 0, 2 * M_PI);
-        rgb(c, .13, .14, .155);
+        use(Cap);
         cairo_fill(c);
         double a = M_PI * (.75 + 1.5 * *k.f);
         cairo_set_line_cap(c, CAIRO_LINE_CAP_ROUND);
         cairo_set_line_width(c, 2.4);
-        rgb(c, .97, .97, .94);
+        use(Title);
         cairo_move_to(c, cx + cos(a) * 5, y + sin(a) * 5);
         cairo_line_to(c, cx + cos(a) * (r - 2), y + sin(a) * (r - 2));
         cairo_stroke(c);
-        rgb(c, .95, .80, .48);
+        use(Accent);
         text(c, k.text(), cx, k.y + 74, 10, .5, false, k.w);
         break;
     }
     case Select: {
         double x = k.x + 78, w = k.w - 78;
-        rgb(c, .86, .88, .88);
+        use(Ink);
         text(c, k.label, k.x, k.y + 16, 9.5, 0, true, 74);
         round(c, x, k.y + 1, w, 22, 3);
-        rgb(c, .055, .065, .075);
+        use(Well);
         cairo_fill(c);
-        rgb(c, .56, .72, .78, hot ? 1 : .6);
+        use(Rule, hot ? 1 : .6);
         for (int d : {-1, 1}) {
             double ax = d < 0 ? x + 8 : x + w - 8, ay = k.y + 12;
             cairo_move_to(c, ax + d * 3, ay);
@@ -197,10 +291,10 @@ void Panel::paint(const Item& k, bool hot) {
             cairo_close_path(c);
             cairo_fill(c);
         }
-        rgb(c, .95, .80, .48);
+        use(Accent);
         text(c, k.options[size_t(*k.i)], x + w / 2, k.y + 16, 10.5, .5, true, w - 34);
         if (k.text) {
-            rgb(c, .62, .67, .69);
+            use(Dim);
             text(c, k.text(), k.x + k.w, k.y + 34, 9.5, 1, false, k.w);
         }
         break;
@@ -208,9 +302,9 @@ void Panel::paint(const Item& k, bool hot) {
     default: {
         bool on = k.b && *k.b;
         round(c, k.x + .5, k.y + .5, k.w - 1, k.h - 1, 3);
-        if (on) rgb(c, .95, .80, .48); else rgb(c, hot ? .27 : .21, hot ? .30 : .24, hot ? .33 : .27);
+        if (on) use(Accent); else use(hot ? KeyHot : Key);
         cairo_fill(c);
-        if (on) rgb(c, .10, .10, .08); else rgb(c, .86, .88, .88);
+        if (on) use(OnAccent); else use(Ink);
         text(c, k.label, cx, k.y + 16, 9.5, .5, true, k.w - 6);
         if (k.kind == Menu) {
             double ax = k.x + k.w - 13, ay = k.y + 10;
@@ -239,27 +333,27 @@ void Panel::paintMenu() {
     const double y = items_[size_t(open_)].y + items_[size_t(open_)].h + 2, w = W - 2 * M;
     const int n = rowsShown(), all = int(names_.size());
     round(c, M, y, w, RowH * n, 4);
-    rgb(c, .055, .065, .075);
+    use(Well);
     cairo_fill_preserve(c);
-    rgb(c, .56, .72, .78, .7);
+    use(Rule, .7);
     cairo_set_line_width(c, 1);
     cairo_stroke(c);
     if (!all) {
-        rgb(c, .62, .67, .69);
+        use(Dim);
         text(c, "nothing saved yet", W / 2, y + 15, 10.5, .5, false);
     }
     for (int i = 0; i < n && top_ + i < all; i++) {
         const bool hot = top_ + i == row_;
         if (hot) {
             round(c, M + 2, y + RowH * i + 2, w - 4, RowH - 4, 3);
-            rgb(c, .27, .30, .33);
+            use(KeyHot);
             cairo_fill(c);
         }
-        rgb(c, .95, .80, .48);
+        use(Accent);
         text(c, names_[size_t(top_ + i)], M + 10, y + RowH * i + 15, 10.5, 0, hot, w - 28);
     }
     if (all > n) {  // scroll bar
-        rgb(c, .56, .72, .78, .7);
+        use(Rule, .7);
         cairo_rectangle(c, W - M - 5, y + 3 + (RowH * n - 6) * top_ / all, 2, (RowH * n - 6) * n / all);
         cairo_fill(c);
     }
@@ -270,23 +364,23 @@ void Panel::paintStatus() {
     cairo_save(c);
     cairo_rectangle(c, 0, 0, W, 50);
     cairo_clip(c);
-    rgb(c, Bg[0], Bg[1], Bg[2]);
+    use(Back);
     cairo_paint(c);
-    rgb(c, .97, .97, .94);
+    use(Title);
     text(c, "osci", M, 36, 28, 0, true);
     if (*suffix) {
         double x, y;
         cairo_get_current_point(c, &x, &y);  // right behind the name
-        rgb(c, .33, .33, .33);
+        use(Faint);
         text(c, suffix, x - .8, 36, 18, 0, false);
     }
     const double room = *suffix ? 172 : 200;
     cairo_arc(c, W - M - 4, 20, 4, 0, 2 * M_PI);
     if (ok_) rgb(c, .45, .95, .55); else rgb(c, .85, .35, .25);
     cairo_fill(c);
-    rgb(c, .86, .88, .88);
+    use(Ink);
     text(c, st1_, W - M - 14, 24, 10, 1, false, room - 10);
-    rgb(c, .62, .67, .69);
+    use(Dim);
     text(c, st2_, W - M, 40, 9.5, 1, false, room);
     cairo_restore(c);
 }
@@ -305,12 +399,12 @@ void Panel::upload(float y, float h) {
 
 void Panel::draw(int fbo, int x, int winH) {
     if (dirtyAll_) {
-        rgb(cr_, Bg[0], Bg[1], Bg[2]);
+        use(Back);
         cairo_paint(cr_);
         for (Item& k : items_)
             for (size_t r = 0; r < k.roles.size(); r++)
                 if (!r || k.roles[r].when()) k.label = k.roles[r].label, k.f = k.roles[r].f, k.def = k.roles[r].def, k.text = k.roles[r].text;
-        for (size_t i = 0; i < items_.size(); i++) paint(items_[i], int(i) == hot_);
+        for (size_t i = 0; i < items_.size(); i++) if (items_[i].page == shown_) paint(items_[i], int(i) == hot_);
         paintStatus();
         if (open_ >= 0) paintMenu();
         upload(0, float(h_) / s_);
@@ -334,7 +428,9 @@ int Panel::at(float x, float y) const {
     x /= s_; y /= s_;
     for (size_t i = 0; i < items_.size(); i++) {
         const Item& k = items_[i];
-        if (k.kind != Section && x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h) return int(i);
+        if (k.page != shown_) continue;
+        if (k.kind == Section && (k.to < 0 || x < k.x + k.w - 24)) continue;
+        if (x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h) return int(i);
     }
     return -1;
 }
@@ -366,6 +462,12 @@ bool Panel::press(float x, float y, int clicks) {
     if (i < 0) return false;
     Item& k = items_[size_t(i)];
     switch (k.kind) {
+    case Section: go(k.to); break;
+    case Slider:
+        active_ = i;
+        slide(k, x);
+        if (clicks >= 2) *k.f = k.def;
+        break;
     case Knob:
         active_ = i;
         if (clicks < 2) return false;
@@ -390,9 +492,16 @@ bool Panel::press(float x, float y, int clicks) {
     return true;
 }
 
-bool Panel::drag(float dy, bool fine) {
+void Panel::slide(Item& k, float x) {
+    *k.f = std::clamp((x / s_ - (k.x + 78 + 4)) / (k.w - 78 - 8), 0.f, 1.f);
+    k.fn();
+    dirtyAll_ = true;
+}
+
+bool Panel::drag(float x, float dy, bool fine) {
     if (active_ < 0) return false;
     Item& k = items_[size_t(active_)];
+    if (k.kind == Slider) return slide(k, x), true;
     *k.f = std::clamp(*k.f - dy / s_ / (fine ? 1500.f : 220.f), 0.f, 1.f);
     if (!dirtyAll_) { paint(k, true); upload(k.y, k.h); }
     return true;
@@ -411,6 +520,7 @@ bool Panel::wheel(float x, float y, float dir, bool fine) {
     if (i < 0) return false;
     Item& k = items_[size_t(i)];
     if (k.kind == Knob) *k.f = std::clamp(*k.f + dir * (fine ? .004f : .025f), 0.f, 1.f);
+    else if (k.kind == Slider) *k.f = std::clamp(*k.f + dir * (fine ? .004f : .02f), 0.f, 1.f), k.fn();
     else if (k.kind == Select) {
         int n = int(k.options.size());
         *k.i = (*k.i + (dir > 0 ? n - 1 : 1)) % n;

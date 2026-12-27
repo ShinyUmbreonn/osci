@@ -110,5 +110,6 @@ private:
     void replace(std::vector<std::vector<Frame>> s);
     std::string message_, photoPath_;
     double messageUntil_ = 0;
+    void paintTheme();
     void drawTo(float x, float y);
 };

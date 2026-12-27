@@ -37,6 +37,7 @@ const Phosphor kPhosphors[] = {
 const int kPhosphorCount = sizeof kPhosphors / sizeof *kPhosphors;
 const char* const kTubeNames[] = {"CROSSED PLATES", "GUNDERT PLATES", "LAW BOX"};
 const char* const kFilterNames[] = {"NONE", "AMBER", "BLUE", "GREEN", "POLARIZER"};
+const float kFilterColors[][3] = {{1, 1, 1}, {1, .62f, .05f}, {.12f, .30f, 1}, {.15f, .95f, .22f}, {.38f, .38f, .38f}};
 
 // ---------------------------------------------------------------------------
 const char* const kFullscreenVs = R"(#version 410 core
@@ -305,6 +306,14 @@ static Rgb xyY(float x, float y, float Y) {
     float t = 1;
     for (float v : c) if (v < 0) t = std::min(t, Y / (Y - v));
     return {Y + t * (c[0] - Y), Y + t * (c[1] - Y), Y + t * (c[2] - Y)};
+}
+
+void beamColor(int phosphor, float rgb[3]) {
+    rgb[0] = rgb[1] = rgb[2] = 0;
+    for (auto& p : kPhosphors[phosphor].part) {
+        Rgb k = xyY(p.x, p.y, p.Y);
+        rgb[0] += p.share * k.r; rgb[1] += p.share * k.g; rgb[2] += p.share * k.b;
+    }
 }
 
 void Crt::init() {
@@ -639,8 +648,7 @@ void Crt::draw(int fbo, int x, int y, int w, int h, const CrtSettings& s, bool e
     glUniform1f(loc(pGlass_, "print"), caption ? .08f : 0.f);
     glUniform1f(loc(pGlass_, "cursor"), cursor ? 1.f : 0.f);
     if (caption) bindTex(2, caption);
-    static const float F[][3] = {{1, 1, 1}, {1, .62f, .05f}, {.12f, .30f, 1}, {.15f, .95f, .22f}, {.38f, .38f, .38f}};
-    glUniform3fv(loc(pGlass_, "filt"), 1, F[s.filter]);
+    glUniform3fv(loc(pGlass_, "filt"), 1, kFilterColors[s.filter]);
     glUniform1f(loc(pGlass_, "polar"), s.filter == 4 ? .1f : 1.f);  // reflections cancelled
     glUniform2f(loc(pGlass_, "half_"), HalfW * 1.07f, HalfH * 1.07f);
     glUniform2f(loc(pGlass_, "size"), float(w), float(h));

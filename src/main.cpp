@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
     };
     auto toggleFull = [&] { SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); };
 
-    panel.section("INPUT");
+    panel.section("INPUT", 1);
     panel.select("SOURCE", &st.source, {"PLAYING NOW", "MICROPHONE", "TEST SIGNAL", "FILE"});
     {
         std::vector<std::string> names(Generator::Names, Generator::Names + Generator::Count);
@@ -346,7 +346,7 @@ int main(int argc, char** argv) {
                 else if (k == SDLK_X) st.invX = !st.invX;
                 else if (k == SDLK_Y) st.invY = !st.invY;
                 else if (k >= SDLK_1 && k < SDLK_1 + SDL_Keycode(Generator::Count)) { st.source = 2; st.pattern = int(k - SDLK_1); }
-                else if (k == SDLK_0) { int src = st.source, pat = st.pattern; bool p = st.panel; st = {}; st.source = src; st.pattern = pat; st.panel = p; }
+                else if (k == SDLK_0) { int src = st.source, pat = st.pattern; bool p = st.panel; Theme ui = st.ui; st = {}; st.ui = ui; st.source = src; st.pattern = pat; st.panel = p; }
                 else break;
                 panel.invalidate();
                 break;
@@ -384,7 +384,8 @@ int main(int argc, char** argv) {
             glClearColor(.16f, .18f, .20f, 1);
             glClear(GL_COLOR_BUFFER_BIT);
             glScissor(0, 0, int(bw * player.position() / std::max(.001, player.duration())), bh);
-            glClearColor(.95f, .80f, .48f, 1);
+            const double* c = panel.tone(Panel::Accent);
+            glClearColor(float(c[0]), float(c[1]), float(c[2]), 1);
             glClear(GL_COLOR_BUFFER_BIT);
             glDisable(GL_SCISSOR_TEST);
         }

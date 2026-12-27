@@ -158,10 +158,10 @@ private:
     }
 
     static int dot(int h) { return std::max(2, h / 350); }
-    static void drawGrip(int w, int unit) {  // dots along the corner
+    static void drawGrip(int w, int unit, const double* c) {  // dots along the corner
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glEnable(GL_SCISSOR_TEST);
-        glClearColor(.56f, .72f, .78f, 1);
+        glClearColor(float(c[0]), float(c[1]), float(c[2]), 1);
         for (int i = 0; i < 3; i++)
             for (int k = 0; k < 3 - i; k++) {
                 glScissor(w - (2 * i + 2) * unit, (2 * k + 1) * unit, unit, unit);
@@ -183,7 +183,7 @@ private:
         scope.testSource = 1;
         scope.panel.suffix = "vst";
         scope.init();
-        scope.panel.section("INPUT");
+        scope.panel.section("INPUT", 1);
         scope.panel.select("SOURCE", &scope.st.source, {"TRACK", "TEST SIGNAL"});
         scope.panel.select("PATTERN", &scope.st.pattern,
                            std::vector<std::string>(Generator::Names, Generator::Names + Generator::Count));
@@ -251,7 +251,7 @@ private:
             else tap.read(shared_->ring.data(), Shared::Cap, shared_->w.load(std::memory_order_acquire), shared_->block, rate, dt, in);
             scope.step(in, rate, dt);
             scope.draw(0, false);
-            if (grip_) drawGrip(w, dot(h));
+            if (grip_) drawGrip(w, dot(h), scope.panel.tone(Panel::Rule));
             win.swap();
 
             fpsN++;
