@@ -135,7 +135,7 @@ void Scope::init() {
 
 void Scope::say(std::string m) { message_ = std::move(m); messageUntil_ = seconds() + 4; }
 const std::string* Scope::message() {
-    static const std::string typing = "type, drag, scroll to size. enter: done";
+    static const std::string typing = panel.keyboard ? "type, drag, scroll to size. enter: done" : "type it in the app. drag, scroll to size";
     if (caption.typing) return &typing;
     if (!message_.empty() && seconds() < messageUntil_) return &message_;
     if (!rec_.active()) return nullptr;
@@ -400,7 +400,7 @@ void Scope::addControls(std::function<void()> openFile) {
     panel.toggle("BURN", &st.burn);
     panel.button("NEW TUBE", [this] { crt.newTube(); });
     panel.button("ERASE", [this] { crt.erase(); });
-    if (openFile) panel.toggle("TEXT", &caption.typing);  // the plug-in has no keyboard
+    panel.toggle("TEXT", &caption.typing);
     panel.endRow();
     if (openFile) panel.button("OPEN FILE", openFile);
     panel.button("FIT", [this] { fit(); });
@@ -425,9 +425,29 @@ void Scope::addControls(std::function<void()> openFile) {
     };
     color("BACKGROUND", 0);
     color("HIGHLIGHTS", 1);
-    panel.section("TEXT");
+    panel.section("LABELS");
     panel.select("LETTERS", &st.ui.letters, {"Title Case", "Sentence case", "SCREAMING", "its just an oscilloscope"});
     panel.letters = &st.ui.letters;
+
+    panel.page(2);  // on view while the text behind the beam is being edited
+    panel.section("TEXT", 0);
+    Caption::Look& look = caption.look;
+    panel.choose("FONT", [] {
+        std::vector<std::string> v = fontNames();
+        v.insert(v.begin(), "default");
+        return v;
+    }, [&look] { return look.font.empty() ? std::string("default") : look.font; }, [&look](const std::string& n) { look.font = n == "default" ? "" : n; });
+    panel.select("STYLE", &look.style, {"BOLD", "REGULAR", "BOLD ITALIC", "ITALIC"});
+    panel.color("COLOR", [&look](float* v) { std::copy_n(look.color, 3, v); }, [&look](const float* v) { std::copy_n(v, 3, look.color); });
+    panel.knob("BRIGHT", &look.bright, .5f, [&look] { return fmt("%.0f %%", look.bright * 100); });
+    panel.knob("SIZE", &look.size, .5777f, [&look] { return fmt("x%.2g", Caption::scaleOf(look.size)); });
+    panel.knob("TILT", &look.tilt, .5f, [&look] { return fmt("%+.0f°", (look.tilt - .5) * 180); }, true);
+    panel.endRow();
+    panel.toggle("OUTLINE", &look.outline);
+    panel.button("CENTER", [this] { caption.center(); });
+    panel.button("CLEAR", [this] { caption.set(""); });
+    panel.button("RESET", [this] { caption.look = {}; caption.center(); });
+    panel.endRow();
     panel.page(0);
 }
 
@@ -456,6 +476,9 @@ void Scope::paintTheme() {
 }
 
 void Scope::layout(int w, int h) {
+    if (caption.typing != textWas_) panel.show(caption.typing ? 2 : 0);
+    else if (caption.typing && panel.shown() != 2) caption.typing = false;  // left by the arrow
+    textWas_ = caption.typing;
     pw = w; ph = h;
     panelW = 0;
     if (st.panel) {
@@ -476,6 +499,7 @@ void Scope::draw(int fbo, bool exposed) {
     glClearColor(.052f * k, .055f * k, .060f * k, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     crt.caption = caption.texture();
+    caption.ink(crt.ink);
     crt.cursor = caption.typing && std::fmod(seconds(), 1.) < .55;  // on screen only, not in photos and films
     crt.draw(fbo, tube_.x, ph - tube_.y - tube_.h, tube_.w, tube_.h, st.crt(), exposed);
     crt.cursor = false;
@@ -486,6 +510,7 @@ void Scope::draw(int fbo, bool exposed) {
 void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
     bool exposing = crt.exposing();
     crt.caption = caption.texture();
+    caption.ink(crt.ink);
     if (exposing && hold) hold = false, panel.invalidate();  // a photo needs a running beam
     if (gameMode() && !gameWas_) say(panel.keyboard ? "mouse or arrow keys, space pauses" : "move the mouse to play");
     gameWas_ = gameMode();
@@ -531,7 +556,7 @@ void Scope::drawTo(float px, float py) {
 
 bool Scope::down(float x, float y, int clicks, bool right) {
     lastX_ = x; lastY_ = y;
-    if (caption.typing && overTube(x)) return right || (placing_ = true);
+    if (caption.typing && overTube(x) && !panel.typing()) return right || (placing_ = true);
     if (right) return turning_ = overTube(x) && st.solid();
     if (st.panel && overTube(x) && panel.close()) return true;
     if (st.panel && !overTube(x)) {
@@ -572,7 +597,7 @@ void Scope::up() {
 
 void Scope::wheel(float x, float y, float d, bool fine) {
     if (st.panel && !overTube(x)) panel.wheel(x - float(pw - panelW), y, d, fine);
-    else if (caption.typing) caption.grow(fine ? d * .25f : d);
+    else if (caption.typing) caption.grow(fine ? d * .25f : d), panel.invalidate();
     else {
         st.gain = std::clamp(st.gain + d * (fine ? .004f : .02f), 0.f, 1.f);
         panel.invalidate();

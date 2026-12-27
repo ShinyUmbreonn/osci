@@ -115,7 +115,7 @@ private:
     double messageUntil_ = 0;
     Theme shown_;           // the panel colours in use, whatever chose them
     void paintTheme();
-    bool gameWas_ = false;
+    bool gameWas_ = false, textWas_ = false;
     Frame signalAt(float x, float y) const;  // the input that lands under the mouse
     void drawTo(float x, float y);
 };

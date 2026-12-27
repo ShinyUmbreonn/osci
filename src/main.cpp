@@ -332,11 +332,11 @@ int main(int argc, char** argv) {
                 if (!dropped.empty()) { files.swap(dropped); dropped.clear(); playTrack(0); }
                 break;
             case SDL_EVENT_TEXT_INPUT:
-                if (scope.caption.typing) scope.caption.type(e.text.text);
-                else panel.type(e.text.text);
+                if (panel.typing()) panel.type(e.text.text);
+                else if (scope.caption.typing) scope.caption.type(e.text.text);
                 break;
             case SDL_EVENT_KEY_DOWN: {
-                if (panel.typing() && !scope.caption.typing) {
+                if (panel.typing()) {
                     const SDL_Keycode key = e.key.key;
                     if (key == SDLK_RETURN || key == SDLK_KP_ENTER) panel.enter();
                     else if (key == SDLK_ESCAPE) panel.close();

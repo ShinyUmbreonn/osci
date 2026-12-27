@@ -26,7 +26,12 @@ public:
     void button(const char* label, std::function<void()> fn);
     // Opens a list; pick() gets the chosen name.
     void menu(const char* label, std::function<std::vector<std::string>()> list, std::function<void(const std::string&)> pick);
+    // A choice from a long list, by arrows or from the list itself, which stays open.
+    void choose(const char* label, std::function<std::vector<std::string>()> list, std::function<std::string()> current,
+                std::function<void(const std::string&)> pick);
     void endRow();
+    void show(int page) { if (page != shown_) go(page); }
+    int shown() const { return shown_; }
 
     void init();
     void resize(int w, int h);
@@ -47,7 +52,7 @@ public:
     // Asks for a line of text below the button being pressed; done() runs on Enter.
     void ask(const std::string& suggestion, std::function<void(const std::string&)> done);
     bool asking() const { return open_ >= 0 && items_[size_t(open_)].kind == Button; }
-    bool typing() const { return picking() || asking(); }
+    bool typing() const { return open_ >= 0; }  // in a menu, letters find a name
     void type(const std::string& s);      // while typing()
     void enter();
     void backspace();

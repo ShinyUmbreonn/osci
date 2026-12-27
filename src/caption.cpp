@@ -1,6 +1,7 @@
 #include "caption.h"
 #include "gl.h"
 #include "platform.h"
+#include "settings.h"
 #include <algorithm>
 #include <cairo.h>
 #include <chrono>
@@ -11,8 +12,10 @@
 #include <locale>
 #include <sstream>
 #include <vector>
-#ifdef __linux__
+#if defined(__linux__)
 #include <fontconfig/fontconfig.h>
+#elif defined(__APPLE__)
+#include <CoreText/CoreText.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -61,8 +64,7 @@ void Caption::move(float dx, float dy) {
     dirty_ = true;
 }
 void Caption::grow(float steps) {
-    size_ = std::clamp(size_ * std::pow(1.06f, steps), .15f, 4.f);
-    dirty_ = true;
+    look.size = std::clamp(look.size + steps * .018f, 0.f, 1.f);
 }
 
 void Caption::sync() {
@@ -76,7 +78,8 @@ void Caption::sync() {
         tmp += ".new";
         std::ofstream f(tmp, std::ios::binary);
         f.imbue(std::locale::classic());
-        f << x_ << ' ' << y_ << ' ' << size_ << '\n' << text_;
+        f << x_ << ' ' << y_ << ' ' << scaleOf(look.size) << ' ' << look.style << ' ' << look.outline << ' ' << look.bright << ' ' << look.tilt << ' '
+          << look.color[0] << ' ' << look.color[1] << ' ' << look.color[2] << '\n' << look.font << '\n' << text_;
         f.close();
         if (f) fs::rename(tmp, file(), ec);
         stamp_ = stampOf();
@@ -97,13 +100,21 @@ void Caption::sync() {
     stamp_ = s;
     x_ = std::clamp(x, 0.f, 1.f);
     y_ = std::clamp(y, 0.f, 1.f);
-    size_ = std::clamp(z, .15f, 4.f);
+    Look k;
+    k.size = std::clamp(std::log(std::max(z, .15f) / .15f) / std::log(26.667f), 0.f, 1.f);
+    if (head >> k.style >> k.outline >> k.bright >> k.tilt >> k.color[0] >> k.color[1] >> k.color[2]) {  // older files stop at the size
+        std::getline(f, k.font);
+        k.style = std::clamp(k.style, 0, 3);
+        for (float* v : {&k.bright, &k.tilt, &k.color[0], &k.color[1], &k.color[2]}) *v = std::isfinite(*v) ? std::clamp(*v, 0.f, 1.f) : .5f;
+        look = k;
+    } else look.size = k.size;
     set(std::string(std::istreambuf_iterator<char>(f), {}));
 }
 
 // cairo's simple text calls draw boxes for letters the font lacks, so pick one that has them.
-std::string fontFor(const std::string& s) {
+std::string fontFor(const std::string& s, const std::string& wanted) {
 #if defined(_WIN32) || defined(__APPLE__)
+    if (!wanted.empty()) return wanted;
     bool han = false, kana = false, hangul = false;
     for (size_t i = 0; i + 2 < s.size(); i++) {
         auto b = [&](size_t k) { return unsigned(static_cast<unsigned char>(s[i + k])); };
@@ -128,6 +139,7 @@ std::string fontFor(const std::string& s) {
         if ((n = FcUtf8ToUcs4(at, &c, left)) <= 0) break;
         if (c > ' ') FcCharSetAddChar(set, c);
     }
+    if (!wanted.empty()) FcPatternAddString(p, FC_FAMILY, reinterpret_cast<const FcChar8*>(wanted.c_str()));
     FcPatternAddString(p, FC_FAMILY, reinterpret_cast<const FcChar8*>(name.c_str()));
     FcPatternAddInteger(p, FC_WEIGHT, FC_WEIGHT_BOLD);
     FcPatternAddCharSet(p, FC_CHARSET, set);
@@ -145,6 +157,53 @@ std::string fontFor(const std::string& s) {
 #endif
 }
 
+const std::vector<std::string>& fontNames() {
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> v;
+#if defined(_WIN32)
+        LOGFONTW f{};
+        f.lfCharSet = DEFAULT_CHARSET;
+        HDC dc = GetDC(nullptr);
+        EnumFontFamiliesExW(dc, &f, [](const LOGFONTW* l, const TEXTMETRICW*, DWORD kind, LPARAM to) -> int {
+            char b[LF_FACESIZE * 4];
+            if (kind == TRUETYPE_FONTTYPE && l->lfFaceName[0] != L'@' && WideCharToMultiByte(CP_UTF8, 0, l->lfFaceName, -1, b, sizeof b, nullptr, nullptr) > 1)
+                reinterpret_cast<std::vector<std::string>*>(to)->push_back(b);
+            return 1;
+        }, reinterpret_cast<LPARAM>(&v), 0);
+        ReleaseDC(nullptr, dc);
+#elif defined(__APPLE__)
+        CFArrayRef all = CTFontManagerCopyAvailableFontFamilyNames();
+        for (CFIndex i = 0; all && i < CFArrayGetCount(all); i++) {
+            char b[256];
+            if (CFStringGetCString(static_cast<CFStringRef>(CFArrayGetValueAtIndex(all, i)), b, sizeof b, kCFStringEncodingUTF8) && b[0] != '.') v.push_back(b);
+        }
+        if (all) CFRelease(all);
+#else
+        FcPattern* p = FcPatternCreate();
+        FcObjectSet* want = FcObjectSetBuild(FC_FAMILY, nullptr);
+        FcFontSet* all = FcFontList(nullptr, p, want);
+        for (int i = 0; all && i < all->nfont; i++) {
+            FcChar8* f = nullptr;
+            if (FcPatternGetString(all->fonts[i], FC_FAMILY, 0, &f) == FcResultMatch) v.push_back(reinterpret_cast<const char*>(f));
+        }
+        if (all) FcFontSetDestroy(all);
+        FcObjectSetDestroy(want);
+        FcPatternDestroy(p);
+#endif
+        auto lower = [](std::string t) { for (char& c : t) if (c >= 'A' && c <= 'Z') c = char(c + 32); return t; };
+        std::sort(v.begin(), v.end(), [&](auto& a, auto& b) { return std::pair(lower(a), a) < std::pair(lower(b), b); });
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+        return v;
+    }();
+    return names;
+}
+
+void Caption::ink(float* rgb) const {
+    double c[3];
+    rgbOf(look.color, c);
+    for (int i = 0; i < 3; i++) rgb[i] = .085f * std::pow(10.f, (look.bright - .5f) * 2.4f) * float(std::pow(c[i], 2.2));
+}
+
 void Caption::paint() {
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, W, H);
     cairo_t* c = cairo_create(s);
@@ -152,21 +211,29 @@ void Caption::paint() {
     for (char k : text_)
         if (k == '\n') lines.emplace_back();
         else lines.back() += k;
-    cairo_select_font_face(c, fontFor(text_).c_str(), CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+    cairo_select_font_face(c, fontFor(text_, look.font).c_str(), look.style >= 2 ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
+                           look.style % 2 ? CAIRO_FONT_WEIGHT_NORMAL : CAIRO_FONT_WEIGHT_BOLD);
     // Size 1 fills the width, up to a limit; long names come out smaller.
     cairo_set_font_size(c, 100);
     double wide = 1;
     cairo_text_extents_t e;
     for (auto& l : lines) cairo_text_extents(c, l.c_str(), &e), wide = std::max(wide, e.x_advance);
-    const double size = std::min({170., 100 * W * .84 / wide, H * .8 / (1.2 * double(lines.size()))}) * size_;
+    const double size = std::min({170., 100 * W * .84 / wide, H * .8 / (1.2 * double(lines.size()))}) * scaleOf(look.size);
     cairo_set_font_size(c, size);
-    double y = y_ * H - .6 * size * double(lines.size()) + .95 * size, x = 0;
+    cairo_translate(c, x_ * W, y_ * H);
+    cairo_rotate(c, (look.tilt - .5) * M_PI);
+    cairo_set_line_width(c, std::max(3., size * .035));
+    cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND);
+    double y = -.6 * size * double(lines.size()) + .95 * size, x = 0;
     for (auto& l : lines) {
         cairo_text_extents(c, l.c_str(), &e);
-        x = x_ * W - e.x_advance / 2;
+        x = -e.x_advance / 2;
         cairo_set_source_rgb(c, 1, 0, 0);
         cairo_move_to(c, x, y);
-        cairo_show_text(c, l.c_str());
+        if (look.outline) {
+            cairo_text_path(c, l.c_str());
+            cairo_stroke(c);
+        } else cairo_show_text(c, l.c_str());
         x += e.x_advance;
         y += 1.2 * size;
     }
@@ -192,7 +259,7 @@ void Caption::paint() {
 
 unsigned Caption::texture() {
     if (text_.empty() && !typing) return 0;
-    if (dirty_ || !tex_) paint();
+    if (dirty_ || !tex_ || look != drawn_) paint(), drawn_ = look;
     dirty_ = false;
     return tex_;
 }

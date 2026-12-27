@@ -52,6 +52,7 @@ public:
     // Text printed behind the trace: red letters, green cursor (see Caption); 0 for none.
     unsigned caption = 0;
     bool cursor = false;
+    float ink[3] = {0, 0, 0};  // the light of its letters
 
     void startExposure(float seconds) { shutter_ = seconds; exposed_ = 0; exposing_ = true; }
     bool exposing() const { return exposing_; }

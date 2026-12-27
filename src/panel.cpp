@@ -81,6 +81,15 @@ void Panel::button(const char* l, std::function<void()> fn) {
     k.fn = std::move(fn);
     add(std::move(k));
 }
+void Panel::choose(const char* l, std::function<std::vector<std::string>()> list, std::function<std::string()> current,
+                   std::function<void(const std::string&)> pick) {
+    endRow();
+    Item k{Menu, l, M, cy_, W - 2 * M, 24};
+    k.list = std::move(list); k.text = std::move(current); k.pick = std::move(pick);
+    cy_ += k.h + 4;
+    add(std::move(k));
+    rowStart_ = items_.size();
+}
 void Panel::endRow() {
     size_t n = items_.size() - rowStart_;
     if (n) {
@@ -271,6 +280,45 @@ void Panel::paint(const Item& k, bool hot) {
         text(c, "#" + hexOf(q), x + 30 + (w - 30) / 2, k.y + 16, 10.5, .5, true);
         break;
     }
+    case Menu:
+        if (k.text) {
+            const double x = k.x + 78, w = k.w - 78;
+            use(Ink);
+            text(c, cased(k.label), k.x, k.y + 16, 9.5, 0, true, 74);
+            round(c, x, k.y + 1, w, 22, 3);
+            use(Well);
+            cairo_fill(c);
+            use(Rule, hot ? 1 : .6);
+            for (int d : {-1, 1}) {
+                const double ax = d < 0 ? x + 8 : x + w - 8, ay = k.y + 12;
+                cairo_move_to(c, ax + d * 3, ay);
+                cairo_line_to(c, ax - d * 3, ay - 4.5);
+                cairo_line_to(c, ax - d * 3, ay + 4.5);
+                cairo_close_path(c);
+                cairo_fill(c);
+            }
+            use(Accent);
+            text(c, k.text(), x + w / 2, k.y + 16, 10.5, .5, true, w - 34);
+            break;
+        }
+        [[fallthrough]];
+    default: {
+        bool on = k.b && *k.b;
+        round(c, k.x + .5, k.y + .5, k.w - 1, k.h - 1, 3);
+        if (on) use(Accent); else use(hot ? KeyHot : Key);
+        cairo_fill(c);
+        if (on) use(OnAccent); else use(Ink);
+        text(c, cased(k.label), cx, k.y + 16, 9.5, .5, true, k.w - 6);
+        if (k.kind == Menu) {
+            double ax = k.x + k.w - 13, ay = k.y + 10;
+            cairo_move_to(c, ax - 4, ay);
+            cairo_line_to(c, ax + 4, ay);
+            cairo_line_to(c, ax, ay + 5);
+            cairo_close_path(c);
+            cairo_fill(c);
+        }
+        break;
+    }
     case Knob: {
         const double y = k.y + 38, r = 17;
         use(Ink);
@@ -337,22 +385,6 @@ void Panel::paint(const Item& k, bool hot) {
         }
         break;
     }
-    default: {
-        bool on = k.b && *k.b;
-        round(c, k.x + .5, k.y + .5, k.w - 1, k.h - 1, 3);
-        if (on) use(Accent); else use(hot ? KeyHot : Key);
-        cairo_fill(c);
-        if (on) use(OnAccent); else use(Ink);
-        text(c, cased(k.label), cx, k.y + 16, 9.5, .5, true, k.w - 6);
-        if (k.kind == Menu) {
-            double ax = k.x + k.w - 13, ay = k.y + 10;
-            cairo_move_to(c, ax - 4, ay);
-            cairo_line_to(c, ax + 4, ay);
-            cairo_line_to(c, ax, ay + 5);
-            cairo_close_path(c);
-            cairo_fill(c);
-        }
-    }
     }
     cairo_restore(c);
 }
@@ -370,6 +402,7 @@ void Panel::paintMenu() {
     cairo_t* c = cr_;
     const double y = items_[size_t(open_)].y + items_[size_t(open_)].h + 2, w = W - 2 * M;
     const int n = rowsShown(), all = int(names_.size());
+    const std::string current = items_[size_t(open_)].text ? items_[size_t(open_)].text() : "";
     round(c, M, y, w, RowH * n, 4);
     use(Well);
     cairo_fill_preserve(c);
@@ -381,14 +414,15 @@ void Panel::paintMenu() {
         text(c, "nothing saved yet", W / 2, y + 15, 10.5, .5, false);
     }
     for (int i = 0; i < n && top_ + i < all; i++) {
-        const bool hot = top_ + i == row_;
+        const std::string& name = names_[size_t(top_ + i)];
+        const bool hot = top_ + i == row_, is = name == current;
         if (hot) {
             round(c, M + 2, y + RowH * i + 2, w - 4, RowH - 4, 3);
             use(KeyHot);
             cairo_fill(c);
         }
-        use(Accent);
-        text(c, names_[size_t(top_ + i)], M + 10, y + RowH * i + 15, 10.5, 0, hot, w - 28);
+        use(!current.empty() && !is && !hot ? Ink : Accent);
+        text(c, name, M + 10, y + RowH * i + 15, 10.5, 0, hot || is, w - 28);
     }
     if (all > n) {  // scroll bar
         use(Rule, .7);
@@ -491,6 +525,7 @@ void Panel::ask(const std::string& suggestion, std::function<void(const std::str
 
 void Panel::enter() {
     const bool ask = asking();
+    if (!ask && !picking() && row_ >= 0 && row_ < int(names_.size())) items_[size_t(open_)].pick(names_[size_t(row_)]);
     close();
     if (ask) done_(line_);
 }
@@ -526,6 +561,19 @@ void Panel::type(const std::string& s) {
         for (char ch : s) if (line_.size() < 200 && (static_cast<unsigned char>(ch) >= 0x20 && ch != 0x7F)) line_ += ch;
         dirtyAll_ = true;
     }
+    if (open_ >= 0 && !asking() && !picking()) {
+        auto lower = [](std::string t) { for (char& c : t) if (c >= 'A' && c <= 'Z') c = char(c + 32); return t; };
+        line_ += lower(s);
+        for (int tries = 0; tries < 2; tries++, line_ = lower(s))  // nothing starts like that: begin anew
+            for (size_t i = 0; i < names_.size(); i++)
+                if (lower(names_[i]).rfind(line_, 0) == 0) {
+                    row_ = int(i);
+                    top_ = std::clamp(row_ - 2, 0, std::max(0, int(names_.size()) - rowsShown()));
+                    dirtyAll_ = true;
+                    return;
+                }
+        return;
+    }
     if (!picking()) return;
     for (char ch : s) {
         if (ch >= 'A' && ch <= 'F') ch = char(ch + 32);
@@ -547,7 +595,8 @@ void Panel::backspace() {
         if (fresh_) line_.clear();
         while (!line_.empty() && (static_cast<unsigned char>(line_.back()) & 0xC0) == 0x80) line_.pop_back();
         if (!line_.empty()) line_.pop_back();
-    } else if (!hex_.empty()) hex_.pop_back();
+    } else if (!picking()) line_.clear();
+    else if (!hex_.empty()) hex_.pop_back();
     fresh_ = false;
     dirtyAll_ = true;
 }
@@ -631,7 +680,7 @@ int Panel::at(float x, float y) const {
 }
 
 void Panel::hover(float x, float y) {
-    if (active_ >= 0 || typing()) return;
+    if (active_ >= 0 || picking() || asking()) return;
     if (open_ >= 0) {
         if (int r = rowAt(x, y); r != row_) row_ = r, dirtyAll_ = true;
         return;
@@ -663,7 +712,7 @@ bool Panel::press(float x, float y, int clicks) {
     }
     if (open_ >= 0) {  // choose, or click elsewhere to close
         int r = rowAt(x, y), menu = open_;
-        open_ = -1;
+        if (r < 0 || !items_[size_t(menu)].text) open_ = -1;
         dirtyAll_ = true;
         if (r >= 0 && r < int(names_.size())) items_[size_t(menu)].pick(names_[size_t(r)]);
         return true;
@@ -690,12 +739,24 @@ bool Panel::press(float x, float y, int clicks) {
     }
     case Toggle: *k.b = !*k.b; break;
     case Button: pressed_ = i; k.fn(); break;
-    case Menu:
+    case Menu: {
         names_ = k.list();
-        open_ = i;
+        const int all = int(names_.size());
         top_ = 0;
         row_ = -1;
+        line_.clear();
+        if (k.text) {
+            const int is = int(std::find(names_.begin(), names_.end(), k.text()) - names_.begin()) % std::max(1, all);
+            const float u = x / s_ - k.x;
+            if (const int d = u > k.w - 24 ? 1 : u > 78 && u < 102 ? -1 : 0; d && all) {
+                k.pick(names_[size_t((is + d + all) % all)]);
+                break;
+            }
+            top_ = std::clamp(is - 4, 0, std::max(0, all - rowsShown()));
+        }
+        open_ = i;
         break;
+    }
     default: return false;
     }
     dirtyAll_ = true;
@@ -714,9 +775,9 @@ bool Panel::drag(float x, float y, float dy, bool fine) {
 void Panel::release() { active_ = -1; grab_ = 0; }
 
 bool Panel::wheel(float x, float y, float dir, bool fine) {
-    if (typing()) return false;
+    if (picking() || asking()) return false;
     if (open_ >= 0) {
-        top_ = std::clamp(top_ - int(dir > 0 ? 1 : -1), 0, std::max(0, int(names_.size()) - rowsShown()));
+        top_ = std::clamp(top_ - int(dir > 0 ? 1 : -1) * (names_.size() > 60 ? 4 : 1), 0, std::max(0, int(names_.size()) - rowsShown()));
         row_ = rowAt(x, y);
         dirtyAll_ = true;
         return true;
