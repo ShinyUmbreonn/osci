@@ -58,11 +58,14 @@ jobs:
           cp -r build/win/osci.exe build/win/vst3/osci.vst3 out/osci/
           sh port/licenses.sh build/win/vcpkg_installed/osci-windows "$VST3_SDK" > out/osci/LIBRARIES.txt
           cp LICENSE out/osci/LICENSE.txt
-          cd out && zip -qr osci-windows.zip osci && cp ../build/win/host_test.exe .
+          mkdir -p out/osci-vsti out/test
+          cp -r build/win/vst3/oscivsti.vst3 out/osci/*.txt out/osci-vsti/
+          cp build/win/host_test.exe build/win/builtin_test.exe build/win/fake/fake_vital.clap out/test/
+          cd out && zip -qr osci-windows.zip osci && zip -qr osci-vsti-windows.zip osci-vsti
       - uses: actions/upload-artifact@v4
         with: { name: osci-windows, path: "out/*.zip" }
       - uses: actions/upload-artifact@v4
-        with: { name: windows-test, path: out/host_test.exe }
+        with: { name: windows-test, path: out/test }
 
   windows-try:   # on real Windows, with a software OpenGL since these machines have no graphics card
     needs: windows
@@ -73,7 +76,7 @@ jobs:
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          7z x -y osci-windows.zip > /dev/null
+          7z x -y osci-windows.zip > /dev/null && 7z x -y osci-vsti-windows.zip > /dev/null
           gh release download 25.0.7 -R pal1000/mesa-dist-win -p "mesa3d-25.0.7-release-msvc.7z"
           7z x -y mesa3d-*.7z -omesa > /dev/null
           cp mesa/x64/*.dll . && cp mesa/x64/*.dll osci/
@@ -83,6 +86,9 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/contents/port/try.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > try.sh
           sh try.sh ./osci/osci.exe windows "$(cygpath "$USERPROFILE")/Videos/osci" "$(cygpath "$USERPROFILE")/Music/osci"
           ./host_test.exe 'osci\osci.vst3\Contents\x86_64-win\osci.vst3'
+          ./builtin_test.exe
+          ./host_test.exe 'osci-vsti\oscivsti.vst3\Contents\x86_64-win\oscivsti.vst3'
+          OSCIVSTI_VITAL="$(cygpath -w "$PWD/fake_vital.clap")" ./host_test.exe 'osci-vsti\oscivsti.vst3\Contents\x86_64-win\oscivsti.vst3'
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shot-windows, path: "shot-windows*.png" }
@@ -114,27 +120,36 @@ jobs:
         with: { path: ~/.cache/vcpkg, key: "mac-${{ github.run_id }}" }
       - name: one build for both kinds of Mac
         run: |
-          mkdir -p out/osci
+          mkdir -p out/osci out/osci-vsti
           cp -R build/arm64/osci.app build/arm64/vst3/osci.vst3 out/osci/
+          cp -R build/arm64/vst3/oscivsti.vst3 out/osci-vsti/
           lipo -create build/arm64/osci.app/Contents/MacOS/osci build/x64/osci.app/Contents/MacOS/osci -output out/osci/osci.app/Contents/MacOS/osci
           lipo -create build/arm64/vst3/osci.vst3/Contents/MacOS/osci build/x64/vst3/osci.vst3/Contents/MacOS/osci -output out/osci/osci.vst3/Contents/MacOS/osci
-          printf 'BNDL????' > out/osci/osci.vst3/Contents/PkgInfo
-          for b in osci.app osci.vst3; do strip -x out/osci/$b/Contents/MacOS/osci; codesign --force -s - out/osci/$b; codesign --verify --strict out/osci/$b; done
+          lipo -create build/arm64/vst3/oscivsti.vst3/Contents/MacOS/oscivsti build/x64/vst3/oscivsti.vst3/Contents/MacOS/oscivsti -output out/osci-vsti/oscivsti.vst3/Contents/MacOS/oscivsti
+          for b in osci/osci.vst3 osci-vsti/oscivsti.vst3; do printf 'BNDL????' > out/$b/Contents/PkgInfo; done
+          for b in osci/osci.app osci/osci.vst3 osci-vsti/oscivsti.vst3; do strip -x out/$b/Contents/MacOS/*; codesign --force -s - out/$b; codesign --verify --strict out/$b; done
           sh port/licenses.sh build/arm64/vcpkg_installed/osci-mac-arm64 "$VST3_SDK" > out/osci/LIBRARIES.txt
           cp LICENSE out/osci/LICENSE.txt
-          file out/osci/*/Contents/MacOS/osci; otool -L out/osci/*/Contents/MacOS/osci
+          cp out/osci/*.txt out/osci-vsti/
+          file out/*/*/Contents/MacOS/*; otool -L out/*/*/Contents/MacOS/*; plutil -p out/osci-vsti/oscivsti.vst3/Contents/Info.plist
           ditto -c -k --keepParent out/osci out/osci-macos.zip
+          ditto -c -k --keepParent out/osci-vsti out/osci-vsti-macos.zip
       - uses: actions/upload-artifact@v4
         with: { name: osci-macos, path: "out/*.zip" }
-      - run: cp build/arm64/host_test out/host_test_arm64
+      - run: mkdir -p out/test && cp -R build/arm64/host_test build/arm64/builtin_test build/arm64/fake/fake_vital.clap out/test/
       - uses: actions/upload-artifact@v4
-        with: { name: mac-test, path: out/host_test_arm64 }
+        with: { name: mac-test, path: out/test }
       - name: try it
         run: |
           out/osci/osci.app/Contents/MacOS/osci --fresh --pattern 1 --size 1000x660 --shot shot-macos.png
           sh port/try.sh out/osci/osci.app/Contents/MacOS/osci macos "$HOME/Movies/osci" "$HOME/Music/osci"
-          t=build/$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)/host_test
-          $t "$PWD/out/osci/osci.vst3" || { lldb -b -o run -k "thread backtrace all" -k quit -- $t "$PWD/out/osci/osci.vst3"; exit 1; }
+          b=$PWD/build/$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64) t=$b/host_test
+          try() { $t "$PWD/out/$1" || { lldb -b -o run -k "thread backtrace all" -k quit -- $t "$PWD/out/$1"; exit 1; }; }
+          $b/builtin_test
+          try osci/osci.vst3
+          try osci-vsti/oscivsti.vst3
+          export OSCIVSTI_VITAL=$b/fake/fake_vital.clap
+          try osci-vsti/oscivsti.vst3
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shot-macos, path: "shot-macos*.png" }
@@ -151,12 +166,15 @@ jobs:
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           uname -m
-          ditto -x -k osci-macos.zip . && chmod +x host_test_arm64
+          ditto -x -k osci-macos.zip . && ditto -x -k osci-vsti-macos.zip . && chmod +x host_test builtin_test
           osci/osci.app/Contents/MacOS/osci --fresh --pattern 1 --size 1000x660 --shot shot-macos-arm64.png
           command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > /dev/null
           gh api "repos/$GITHUB_REPOSITORY/contents/port/try.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > try.sh
           sh try.sh osci/osci.app/Contents/MacOS/osci macos-arm64 "$HOME/Movies/osci" "$HOME/Music/osci"
-          ./host_test_arm64 "$PWD/osci/osci.vst3"
+          ./host_test "$PWD/osci/osci.vst3"
+          ./builtin_test
+          ./host_test "$PWD/osci-vsti/oscivsti.vst3"
+          OSCIVSTI_VITAL=$PWD/fake_vital.clap ./host_test "$PWD/osci-vsti/oscivsti.vst3"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shot-macos-arm64, path: "shot-macos-arm64*.png" }

@@ -1,5 +1,6 @@
-// osci as an instrument: Vital makes the sound, osci shows it, and Vital's options are more
-// pages of osci's panel. The editor is that of osci's own plug-in (../vst/osci_vst.cpp), with those added.
+// osci as an instrument: Vital, an organ or a drum makes the sound, osci shows it, and what the
+// instrument has to turn is more pages of osci's panel. The editor is that of osci's own plug-in (../vst/osci_vst.cpp), with those added.
+#include "builtin.h"
 #include "draws.h"
 #include "engine.h"
 #include "font.h"
@@ -47,6 +48,9 @@ struct Shared {
 
     Draws draws;
     Engine vital;
+    Builtin own;          // the organ and the drum, and which one plays
+    std::string kept;     // Vital's part of a project, while there is no Vital
+    void tick() { vital.tick(); own.tick(); }
     std::shared_ptr<Probe> probe = std::make_shared<Probe>();  // for the graphs; starts with the first editor
     std::string trouble;  // why there is no Vital
 };
@@ -65,7 +69,6 @@ static void loadState(Scope& s, const std::string& text) {
     std::istringstream f(text);
     f.imbue(std::locale::classic());
     s.st.read(f);
-    s.st.source = std::min(s.st.source, 1);
     s.strokes = Scope::readStrokes(text);
     s.gen.setDrawing(s.strokes);
     s.panel.invalidate();
@@ -80,6 +83,7 @@ class Editor : public CPluginView
 {
 public:
     static constexpr int MinW = 640, MinH = 360;
+    static constexpr int Test = Builtin::Voices;   // of the sources, the one after the instruments
 
     explicit Editor(std::shared_ptr<Shared> s) : shared_(std::move(s)) { rect = {0, 0, shared_->editorW, shared_->editorH}; }
     ~Editor() override { stop(); }
@@ -91,7 +95,7 @@ public:
         if (isPlatformTypeSupported(type) != kResultTrue) return kResultFalse;
         stop();
         window_ = HostWindow::create();
-        window_->tick = [this] { applyDrag(); shared_->vital.tick(); };
+        window_->tick = [this] { applyDrag(); shared_->tick(); };
         wantW_ = wantH_ = 0;
         if (!window_->attach(parent, std::max<int>(1, rect.getWidth()), std::max<int>(1, rect.getHeight()))) {
             window_.reset();
@@ -138,7 +142,7 @@ public:
         return CPluginView::setFrame(f);
     }
 #ifdef __linux__
-    void PLUGIN_API onTimer() override { applyDrag(); shared_->vital.tick(); }
+    void PLUGIN_API onTimer() override { applyDrag(); shared_->tick(); }
     DELEGATE_REFCOUNT(CPluginView)
     tresult PLUGIN_API queryInterface(const TUID id, void** obj) override {
         QUERY_INTERFACE(id, obj, Linux::ITimerHandler::iid, Linux::ITimerHandler)
@@ -218,33 +222,33 @@ private:
     void show(HostWindow& win) {
         win.begin();
         Scope scope;
-        scope.testSource = 1;
+        scope.testSource = Test;
         scope.panel.suffix = "vst(i)";
         scope.init();
         scope.panel.keyboard = true;
-        Pages pages(shared_->vital, scope.panel, shared_->probe);
-        const bool plays = shared_->trouble.empty();
-        if (plays) pages.chooser(0);
-        else scope.say(shared_->trouble);
+        Builtin& own = shared_->own;
+        Pages pages(shared_->vital, own, scope.panel, shared_->probe);
+        scope.panel.leads = [&](int page) { return page == Pages::First && !pages.within(page) ? pages.first() : page; };
+        pages.chooser(0);
         scope.panel.section("INPUT", 1);
-        scope.panel.select("SOURCE", &scope.st.source, {"VITAL", "TEST SIGNAL"});
+        scope.panel.select("SOURCE", &scope.st.source, {"VITAL", "ORGAN", "DRUM", "TEST SIGNAL"});
         scope.panel.select("PATTERN", &scope.st.pattern,
                            std::vector<std::string>(Generator::Names, Generator::Names + Generator::Model));
         DrawsView draws(shared_->draws, scope);
-        if (plays) scope.heading = [&](int page) { pages.chooser(page); };
+        scope.heading = [&](int page) { pages.chooser(page); };
         scope.addControls(nullptr, [&] {
             draws.controls();
             scope.panel.section("SETTINGS");
             scope.panel.toggle("SYNC WITH APP", &scope.st.sync);
             scope.panel.endRow();
-        }, plays ? Pages::First : -1);
-        if (plays) pages.build();
+        }, Pages::First);
+        pages.build();
         Tap tap;
         ConfigSync sync;
         bool synced = false;
         std::vector<Frame> in;
         std::vector<WinEvent> events;
-        int version = -1, fpsN = 0;
+        int version = -1, fpsN = 0, voice = -1;
         float mx = 0, my = 0;
         bool crosshair = false, resizing = false;
         float grabX = 0, grabY = 0;
@@ -253,8 +257,19 @@ private:
         while (!quit_) {
             {
                 std::lock_guard g(shared_->lock);
-                if (version != shared_->version) version = shared_->version, loadState(scope, shared_->state), synced = false;
+                if (version != shared_->version) version = shared_->version, loadState(scope, shared_->state), synced = false, voice = -1;
             }
+            // The panel or the host chose another instrument. Test signals are only to look at.
+            if (const int is = own.voice(); is != voice) {
+                voice = is;
+                if (scope.st.source != Test) scope.st.source = is;
+                scope.panel.invalidate();
+                if (is == Builtin::Vital && !shared_->trouble.empty()) scope.say(shared_->trouble);
+            } else if (scope.st.source != Test && scope.st.source != is) {
+                own.play(voice = scope.st.source);
+                if (voice == Builtin::Vital && !shared_->trouble.empty()) scope.say(shared_->trouble);
+            }
+            scope.liveSource = voice;
             // Switching sync on, or opening a project that has it on, takes the app's look.
             if (scope.st.sync && !synced) sync.adopt(scope.st), scope.panel.invalidate();
             else if (scope.st.sync && sync.poll(scope.st)) scope.panel.invalidate();
@@ -307,11 +322,9 @@ private:
             scope.step(in, rate, dt);
             scope.draw(0, false);
             draws.draw();
-            if (plays) {
-                pages.sync();
-                if (scope.st.panel) pages.draw(w - scope.panelW, h, scope.st.crt(), dt);
-                if (std::string m = pages.message(); !m.empty()) scope.say(m);
-            }
+            pages.sync();
+            if (scope.st.panel) pages.draw(w - scope.panelW, h, scope.st.crt(), dt);
+            if (std::string m = pages.message(); !m.empty()) scope.say(m);
             if (grip_) drawGrip(w, dot(h), scope.panel.tone(Panel::Rule));
             win.swap();
 
@@ -343,7 +356,7 @@ private:
 
 class OsciVsti : public SingleComponentEffect, public IMidiMapping {
     // Host side numbers of the options, and of every MIDI controller on every channel.
-    static constexpr ParamID Options = 1000, Midi = 100000, Controls = kCountCtrlNumber;
+    static constexpr ParamID Options = 1000, Own = 50000, Midi = 100000, Controls = kCountCtrlNumber;
 
 public:
     static FUnknown* create(void*) { return static_cast<IAudioProcessor*>(new OsciVsti); }
@@ -391,11 +404,26 @@ public:
                 setDirty(true);
             };
         }
+        else shared_->own.change(0, float(Builtin::Organ) / (Builtin::Voices - 1));  // something that plays
+        Builtin& own = shared_->own;
+        for (size_t i = 0; i < own.controls().size(); i++) {
+            const Control& k = own.controls()[i];
+            String128 name;
+            UString(name, 128).fromAscii(k.shown.c_str());
+            parameters.addParameter(name, nullptr, std::max(0, k.choices - 1), k.def, ParameterInfo::kCanAutomate | (k.choices > 2 ? ParameterInfo::kIsList : 0), ParamID(Own + i));
+            setParamNormalized(ParamID(Own + i), own.value(int(i)));
+        }
+        own.turned = [this](int i, float x) {
+            const ParamID id = Own + ParamID(i);
+            setParamNormalized(id, x);
+            beginEdit(id); performEdit(id, x); endEdit(id);
+        };
         for (int32 c = 0; c < 16; c++)
             for (int32 k = 0; k < int32(Controls); k++)
                 parameters.addParameter(STR16("MIDI"), nullptr, 0, k == kPitchBend ? .5 : 0, ParameterInfo::kIsHidden, ParamID(Midi + ParamID(c) * Controls + ParamID(k)));
         std::fill_n(mod_, 16, -1), std::fill_n(bend_, 16, -1);
         in_.notes.reserve(1024); in_.midi.reserve(4096); in_.values.reserve(8192);
+        ownNotes_.reserve(1024); ownMidi_.reserve(4096);
         return kResultOk;
     }
 
@@ -406,6 +434,7 @@ public:
     }
     tresult PLUGIN_API getParamStringByValue(ParamID id, ParamValue v, String128 s) override {
         if (const size_t i = id - Options; id >= Options && i < shared_->vital.options().size()) return UString(s, 128).fromAscii(shared_->vital.say(int(i), v).c_str()), kResultOk;
+        if (const size_t i = id - Own; id >= Own && i < shared_->own.controls().size()) return UString(s, 128).fromAscii(shared_->own.controls()[i].say(float(v)).c_str()), kResultOk;
         return SingleComponentEffect::getParamStringByValue(id, v, s);
     }
 
@@ -418,12 +447,13 @@ public:
         shared_->draws.start(shared_->rate);
         rate_ = s.sampleRate;
         block_ = uint32(std::max(1, s.maxSamplesPerBlock));
-        if (active_) shared_->vital.deactivate(), shared_->vital.activate(rate_, block_);
+        if (active_) shared_->vital.deactivate(), shared_->vital.activate(rate_, block_), shared_->own.activate(rate_);
         return SingleComponentEffect::setupProcessing(s);
     }
     tresult PLUGIN_API setActive(TBool on) override {
         active_ = on;
         on ? shared_->vital.activate(rate_, block_) : shared_->vital.deactivate();
+        if (on) shared_->own.activate(rate_);
         return SingleComponentEffect::setActive(on);
     }
     tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
@@ -448,6 +478,8 @@ public:
                     at = std::clamp(at, 0, std::max(0, d.numSamples - 1));
                     if (id >= Options && id < Options + ParamID(most)) {
                         if (in_.values.size() < in_.values.capacity()) vital.change(in_, uint32(at), int(id - Options), std::clamp(v, 0., 1.));
+                    } else if (id >= Own && id < Own + ParamID(shared_->own.controls().size())) {
+                        shared_->own.change(int(id - Own), float(std::clamp(v, 0., 1.)));
                     } else if (id >= Midi && id < Midi + 16 * Controls && in_.midi.size() < in_.midi.capacity()) {
                         const int c = int((id - Midi) / Controls), n = int((id - Midi) % Controls), x = int(std::lround(std::clamp(v, 0., 1.) * (n == kPitchBend ? 16383 : 127)));
                         if (n == kCtrlModWheel) mod_[c] = x;
@@ -459,7 +491,7 @@ public:
                 }
             }
         // A newly loaded sound has its wheels at rest, those of the keyboard may not be.
-        if (const int now = vital.version(); now != seen_) {
+        if (const int now = vital.version(); now != seen_ && shared_->own.voice() == Builtin::Vital) {
             seen_ = now;
             for (int c = 0; c < 16; c++) {
                 if (mod_[c] >= 0) in_.midi.push_back(Engine::midi(0, 0xB0 | c, 1, mod_[c]));
@@ -485,15 +517,37 @@ public:
             if (c->state & ProcessContext::kProjectTimeMusicValid) when.flags |= CLAP_TRANSPORT_HAS_BEATS_TIMELINE, when.song_pos_beats = clap_beattime(c->projectTimeMusic * CLAP_BEATTIME_FACTOR);
             if (c->state & ProcessContext::kPlaying) when.flags |= CLAP_TRANSPORT_IS_PLAYING;
         }
-        const bool ok = vital.process(l, r, uint32_t(d.numSamples), in_, d.processContext ? &when : nullptr);
-        if (ok) in_.clear();
+        const uint32 n = uint32(d.numSamples);
+        const int voice = shared_->own.voice();
+        if (voice != voice_) {
+            hush_ = voice_ == Builtin::Vital;
+            voice_ = voice;
+            rings_ = rate_ * 12;
+        }
+        // What is played goes to one of them. The other one rings on for a while.
+        ownNotes_.clear(), ownMidi_.clear();
+        const bool vitals = voice == Builtin::Vital;
+        if (!vitals) {
+            ownNotes_.swap(in_.notes);
+            ownMidi_.swap(in_.midi);
+            if (hush_) for (int c = 0; c < 16; c++) for (int k : {64, 123}) in_.midi.push_back(Engine::midi(0, 0xB0 | c, k, 0));
+            seen_ = -1;  // Vital hears of the wheels when it's back
+        }
+        bool ok = false;
+        const bool runs = vitals || rings_ > 0 || !in_.values.empty();
+        if (runs) ok = vital.process(l, r, n, in_, d.processContext ? &when : nullptr);
+        if (rings_ > 0) rings_ -= n;
+        if (ok) hush_ = false;
+        if (ok || !runs) in_.clear();
+        else if (!vitals) in_.midi.clear();  // was only to let go of the keys
         else {
-            memset(l, 0, size_t(d.numSamples) * sizeof *l), memset(r, 0, size_t(d.numSamples) * sizeof *r);
             // A sound is being loaded. What was played meanwhile comes right after.
             for (auto& e : in_.notes) e.header.time = 0;
             for (auto& e : in_.midi) e.header.time = 0;
             for (auto& e : in_.values) e.header.time = 0;
         }
+        if (!ok) memset(l, 0, size_t(n) * sizeof *l), memset(r, 0, size_t(n) * sizeof *r);
+        if (shared_->own.process(l, r, n, ownNotes_, ownMidi_)) ok = true;
         d.outputs[0].silenceFlags = ok ? 0 : 3;
         if (d.processMode != kOffline) {
             uint64_t w = shared_->w.load(std::memory_order_relaxed);
@@ -505,7 +559,7 @@ public:
         return kResultOk;
     }
 
-    // First osci's part, its length in front, then Vital's sound.
+    // First osci's part, then that of the organ and the drum, their lengths in front, then Vital's sound.
     tresult PLUGIN_API getState(IBStream* s) override {
         if (!s) return kInvalidArgument;
         std::string text;
@@ -513,7 +567,9 @@ public:
             std::lock_guard g(shared_->lock);
             text = shared_->state;
         }
-        text = "oscivsti " + std::to_string(text.size()) + "\n" + text + shared_->vital.save();
+        text = "oscivsti " + std::to_string(text.size()) + "\n" + text;
+        const std::string own = shared_->own.save(), sound = shared_->trouble.empty() ? shared_->vital.save() : shared_->kept;
+        text += "own " + std::to_string(own.size()) + "\n" + own + sound;
         int32 done = 0;
         return s->write(text.data(), int32(text.size()), &done) == kResultOk && done == int32(text.size()) ? kResultOk : kResultFalse;
     }
@@ -526,11 +582,17 @@ public:
         const size_t line = text.find('\n');
         if (text.rfind("oscivsti ", 0) != 0 || line == std::string::npos) return kResultFalse;
         const size_t size = std::min<size_t>(strtoul(text.c_str() + 9, nullptr, 10), text.size() - line - 1);
-        if (std::string error; line + 1 + size < text.size()) {
-            if (!shared_->vital.load(text.substr(line + 1 + size), error)) fprintf(stderr, "oscivsti: %s\n", error.c_str());
-            follow();
-        }
+        std::string rest = text.substr(line + 1 + size), own;
         text = text.substr(line + 1, size);
+        if (const size_t end = rest.find('\n'); rest.rfind("own ", 0) == 0 && end != std::string::npos) {
+            const size_t n = std::min<size_t>(strtoul(rest.c_str() + 4, nullptr, 10), rest.size() - end - 1);
+            own = rest.substr(end + 1, n);
+            rest.erase(0, end + 1 + n);
+        } else if (const size_t at = text.find("source 1\n"); at != std::string::npos) text[at + 7] = '0' + Editor::Test;  // from when Vital was the only one
+        shared_->own.load(own);
+        if (!shared_->trouble.empty()) shared_->kept = rest;
+        else if (std::string error; !rest.empty() && !shared_->vital.load(rest, error)) fprintf(stderr, "oscivsti: %s\n", error.c_str());
+        follow();
         shared_->draws.load(text);
         std::lock_guard g(shared_->lock);
         std::istringstream f(text);
@@ -553,6 +615,7 @@ public:
     tresult PLUGIN_API terminate() override {
         shared_->vital.turned = {};
         shared_->vital.loaded = {};
+        shared_->own.turned = {};
         return SingleComponentEffect::terminate();
     }
 
@@ -563,9 +626,15 @@ private:
     uint32 block_ = 1024;
     bool active_ = false;
     int seen_ = 0, mod_[16], bend_[16];  // the wheels, -1 before they were touched
+    int voice_ = 0;
+    bool hush_ = false;                  // Vital still has to let go of its keys
+    double rings_ = 0;                   // samples until Vital can rest
+    std::vector<clap_event_note> ownNotes_;
+    std::vector<clap_event_midi> ownMidi_;
 
     void follow() {  // the host's copy of the values
         for (size_t i = 0; i < shared_->vital.options().size(); i++) setParamNormalized(ParamID(Options + i), shared_->vital.value(int(i)));
+        for (size_t i = 0; i < shared_->own.controls().size(); i++) setParamNormalized(ParamID(Own + i), shared_->own.value(int(i)));
     }
 };
 

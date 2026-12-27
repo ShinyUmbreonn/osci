@@ -99,6 +99,11 @@ void Panel::value(const char* l, float* v, float def, std::function<std::string(
     items_.back().small = true;
     items_.back().h = 34;
 }
+void Panel::stop(const char* l, bool* on, float* v, float def, std::function<std::string()> text) {
+    knob(l, v, def, std::move(text));
+    items_.back().b = on;
+    items_.back().h = 24;
+}
 int Panel::area(float h, std::function<void(const Touch&)> touch) {
     Item k{Area, "", 0, cy_, 0, h};
     k.touch = std::move(touch); k.nth = areas_;
@@ -211,11 +216,14 @@ std::string Panel::cased(const std::string& s) const {
     for (size_t i = 0, n; i < s.size(); i += n) {
         for (n = 1; word(s[i]) && i + n < s.size() && word(s[i + n]);) n++;
         std::string w = s.substr(i, n);
-        const bool caps = std::any_of(w.begin(), w.end(), upper) && std::none_of(w.begin(), w.end(), [&](char c) { return word(c) && !upper(c) && !(c >= '0' && c <= '9'); });
+        // The capitals with dots and accents: two bytes, and 32 to the small one, too.
+        const auto accent = [&](size_t k) { return k < n && k && w[k - 1] == '\xC3' && uint8_t(w[k]) >= 0x80 && uint8_t(w[k]) < 0x9F && uint8_t(w[k]) != 0x97; };
+        bool caps = std::any_of(w.begin(), w.end(), upper);
+        for (size_t k = 0; k < n; k++) caps = caps && (!word(w[k]) || upper(w[k]) || (w[k] >= '0' && w[k] <= '9') || accent(k) || accent(k + 1));
         const bool name = n == 1 || w == "AC" || std::any_of(w.begin(), w.end(), [](char c) { return c >= '0' && c <= '9'; });  // X, 3D, P31
         if (caps && w != "FS" && (how == Theme::Lower || !name))
             for (size_t k = how == Theme::Title || (how == Theme::Sentence && first) ? 1 : 0; k < n; k++)
-                if (upper(w[k])) w[k] = char(w[k] + 32);
+                if (upper(w[k]) || accent(k)) w[k] = char(w[k] + 32);
         if (word(s[i])) first = false;
         out += w;
     }
@@ -367,6 +375,18 @@ void Panel::paint(const Item& k, bool hot) {
         break;
     }
     case Knob: {
+        if (k.b) {
+            const bool on = *k.b, turning = active_ >= 0 && &k == &items_[size_t(active_)] && pulled_ >= 4;
+            round(c, k.x + .5, k.y + .5, k.w - 1, k.h - 1, 3);
+            use(on ? Accent : hot ? KeyHot : Key);
+            cairo_fill(c);
+            cairo_rectangle(c, k.x + 6, k.y + 20, (k.w - 12) * *k.f, 1.6);  // how loud
+            use(on ? OnAccent : Ink, on ? .7 : .3);
+            cairo_fill(c);
+            use(on ? OnAccent : Ink);
+            text(c, cased(turning ? k.text() : k.label), cx, k.y + 14.5, 9.5, .5, true, k.w - 8);
+            break;
+        }
         if (k.small) {
             use(Ink);
             text(c, cased(k.label), cx, k.y + 10, 9, .5, true, k.w);
@@ -827,7 +847,7 @@ bool Panel::press(float x, float y, int clicks) {
     if (i < 0) return false;
     Item& k = items_[size_t(i)];
     switch (k.kind) {
-    case Section: go(onBack(k, x) ? k.back : k.next); break;
+    case Section: { const int to = onBack(k, x) ? k.back : k.next; go(leads ? leads(to) : to); break; }
     case Color:
         open_ = i;
         k.get(pick_);
@@ -835,7 +855,8 @@ bool Panel::press(float x, float y, int clicks) {
         break;
     case Knob:
         active_ = i;
-        if (clicks < 2) return false;
+        pulled_ = 0;
+        if (clicks < 2 || k.b) return false;
         *k.f = k.def;
         break;
     case Select: {
@@ -876,12 +897,18 @@ bool Panel::drag(float x, float y, float dy, bool fine) {
     if (active_ < 0) return false;
     Item& k = items_[size_t(active_)];
     if (k.kind == Area) return touched(k, Touch::Drag, x, y, 0, fine), true;
+    if (k.b) {
+        pulled_ += std::abs(dy) / s_;
+        if (pulled_ < 4) return true;  // still a click
+        if (!*k.b) *k.b = dirtyAll_ = true;
+    }
     *k.f = std::clamp(*k.f - dy / s_ / (fine ? 1500.f : 220.f), 0.f, 1.f);
     if (!dirtyAll_) { paint(k, true); upload(k.y, k.h); }
     return true;
 }
 
 void Panel::release() {
+    if (active_ >= 0 && items_[size_t(active_)].kind == Knob && items_[size_t(active_)].b && pulled_ < 4) *items_[size_t(active_)].b = !*items_[size_t(active_)].b, dirtyAll_ = true;
     if (active_ >= 0 && items_[size_t(active_)].kind == Area) touched(items_[size_t(active_)], Touch::Release, 0, 0, 0, false);
     active_ = -1; grab_ = 0;
 }

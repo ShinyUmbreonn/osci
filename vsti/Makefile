@@ -1,4 +1,4 @@
-# osci vst(i): osci as an instrument, played by the installed Vital. Linux only.
+# osci vst(i): osci as an instrument. This file is for Linux; ../CMakeLists.txt builds it for the others.
 OSCI = $(abspath ..)
 VST3_SDK ?= $(HOME)/external/vst3sdk
 VST3_DIR ?= $(HOME)/.vst3/vst3
@@ -10,7 +10,7 @@ SDK = base/source/baseiids base/source/fbuffer base/source/fdebug base/source/fo
 	public.sdk/source/main/moduleinit public.sdk/source/main/pluginfactory public.sdk/source/vst/vstbus public.sdk/source/vst/vstcomponentbase \
 	public.sdk/source/vst/vstinitiids public.sdk/source/vst/vstparameters public.sdk/source/vst/vstsinglecomponenteffect
 CORE = tap crt panel platform recorder scope caption font shape generator pong wire typed morph glb tracer
-OBJ = $(SDK:%=build/sdk/%.o) $(CORE:%=build/osci/%.o) build/osci/window_x11.o build/osci/draws.o build/engine.o build/probe.o build/graphs.o build/pages.o build/vsti.o
+OBJ = $(SDK:%=build/sdk/%.o) $(CORE:%=build/osci/%.o) build/osci/window_x11.o build/osci/draws.o build/engine.o build/probe.o build/graphs.o build/pages.o build/organ.o build/drum.o build/builtin.o build/vsti.o
 EXTRA =
 FLAGS = -O3 -g $(EXTRA) -std=c++20 -fPIC -fvisibility=hidden -DRELEASE=1 -DNDEBUG -I$(VST3_SDK) -Isrc -Ithird -I$(OSCI)/src -I$(OSCI)/vst $$(pkg-config --cflags $(PKGS))
 WARN = -Wall -Wextra -Wno-missing-field-initializers
@@ -42,10 +42,13 @@ clean:
 .PHONY: install clean test
 
 # Silent, and without a window.
-TEST = $(CORE:%=build/osci/%.o) build/engine.o build/probe.o build/graphs.o build/pages.o
+TEST = $(CORE:%=build/osci/%.o) build/engine.o build/probe.o build/graphs.o build/pages.o build/organ.o build/drum.o build/builtin.o
 build/engine_test: test/engine_test.cpp $(TEST)
 	$(CXX) $(FLAGS) $(WARN) -o $@ $^ $$(pkg-config --libs $(PKGS)) -pthread -ldl
-test: build/engine_test
+build/builtin_test: test/builtin_test.cpp build/organ.o build/drum.o build/builtin.o
+	$(CXX) $(FLAGS) $(WARN) -o $@ $^ -pthread
+test: build/builtin_test build/engine_test
+	build/builtin_test
 	env -u DISPLAY -u WAYLAND_DISPLAY build/engine_test
 build/host: test/host.cpp
 	$(CXX) -std=c++20 -O1 -g -DRELEASE=1 -I$(VST3_SDK) -w -o $@ $< $(addprefix $(VST3_SDK)/,public.sdk/source/common/memorystream.cpp public.sdk/source/vst/hosting/eventlist.cpp \

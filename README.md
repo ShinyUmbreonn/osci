@@ -14,9 +14,13 @@ anyway, enough yapping, go enjoy osci you nerds
 
 yes theres a draw feature. its sick honestly
 
-theres also osci vst(i), in the `vsti` folder. its osci but as an instrument, and honestly its basically just a fancy panel for [vital](https://vital.audio). vital makes all the sound, osci draws it and gives you vital's knobs and graphs as little oscilloscopes
+theres also osci vst(i), in the `vsti` folder. its osci but as an instrument, and you pick what makes the sound:
 
-so it NEEDS vital, it does nothing without it. and it has to be the clap version (`Vital.clap`, its in vital's linux download), the vst alone wont do. put it in `~/.clap` or `/usr/lib/clap`. also its not made by the vital people, dont bug them about it
+- **organ**: a pipe organ with 138 stops, from a 64' you mostly feel to a 1' only dogs like. click a stop to pull it, drag it to make it louder or softer. theres wind, a tremulant and a church too
+- **noise drum**: the noise channel of a NES. 16 pitches, 16 volume steps, long or metallic, and it can play a whole drum kit
+- **vital**: basically a fancy panel for [vital](https://vital.audio), with its knobs and graphs as little oscilloscopes
+
+only the vital one NEEDS vital, and it has to be the clap version (`Vital.clap`, its in vital's linux download), the vst alone wont do. put it in `~/.clap` or `/usr/lib/clap`. also its not made by the vital people, dont bug them about it
 
 its linux only and theres no download for it yet, so you gotta build it. you need steinberg's [vst3sdk](https://github.com/steinbergmedia/vst3sdk) (clone it with `--recursive`), nlohmann-json, libepoxy, cairo, freetype, fontconfig and libx11, then
 

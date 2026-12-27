@@ -11,6 +11,8 @@ for f in "$1"/share/*/copyright; do
 done
 printf '\n\n==================== VST3 SDK ====================\n\n'
 cat "$2/LICENSE.txt"
+printf '\n\n==================== CLAP ====================\n\n'
+cat "$(dirname "$0")/../vsti/third/clap/LICENSE"
 printf '\n\n==================== stb_image ====================\n\n'
 sed -n '/^ALTERNATIVE A/,/^\*\//p' "$(dirname "$0")/../third/stb_image.h" | sed '$d'
 printf '\n\n==================== cgltf ====================\n\n'

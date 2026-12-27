@@ -1,15 +1,18 @@
 // Loads the built plug-in the way a DAW would, plays through it, opens its window, clicks
 // X INV and resizes, and checks that all of it worked. (.mm on macOS)
+// An instrument, vst(i), is played instead: its organ, or Vital if there is one (vsti/test/fake_vital.cpp does, too).
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstevents.h"
 #include "public.sdk/source/common/memorystream.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -27,6 +30,16 @@ using namespace Steinberg::Vst;
 using Factory = IPluginFactory*(PLUGIN_API*)();
 
 static int fails = 0;
+struct Notes : IEventList {  // one at most
+    Event e{};
+    int n = 0;
+    int32 PLUGIN_API getEventCount() override { return n; }
+    tresult PLUGIN_API getEvent(int32 i, Event& o) override { if (i >= n) return kResultFalse; o = e; return kResultOk; }
+    tresult PLUGIN_API addEvent(Event&) override { return kResultFalse; }
+    tresult PLUGIN_API queryInterface(const TUID, void** o) override { *o = nullptr; return kNoInterface; }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+};
 static void check(bool ok, const char* what) { printf("%s  %s\n", ok ? "ok  " : "FAIL", what); fflush(stdout); fails += !ok; }
 // Like MuseScore: the window is fixed, and changes only when the plug-in asks for it.
 class Frame : public IPlugFrame
@@ -185,6 +198,115 @@ static const char* kType = kPlatformTypeNSView;
 
 static void click(int x, int y) { mouse(Press, x, y); mouse(Release, x, y); }
 
+// vst(i): turns a filter on, types a value for it, plays a note.
+static void instrument(IComponent* c, IAudioProcessor* p, IEditController* k, IPluginFactory* f, const TUID cid) {
+    std::atomic<bool> quit{false};
+    std::atomic<int> want{0};
+    std::atomic<float> peak{0};
+    std::thread audio([&] {
+        int plays = 0;
+        while (!quit) {
+            float l[512], r[512], *out[] = {l, r};
+            AudioBusBuffers o;
+            o.numChannels = 2;
+            o.channelBuffers32 = out;
+            ProcessData d;
+            d.numSamples = 512;
+            d.symbolicSampleSize = kSample32;
+            d.processMode = kRealtime;
+            d.numOutputs = 1;
+            d.outputs = &o;
+            Notes notes;
+            if (const int n = want; n != plays) {
+                Event e{};
+                e.type = n ? Event::kNoteOnEvent : Event::kNoteOffEvent;
+                const int pitch = n ? n : plays;
+                if (n) e.noteOn = {0, int16(pitch), 0, .8f, 0, 7}; else e.noteOff = {0, int16(pitch), 0, 7, 0};
+                notes.e = e;
+                notes.n = 1;
+                plays = n;
+                d.inputEvents = &notes;
+            }
+            p->process(d);
+            for (int j = 0; j < 512; j++) if (std::abs(l[j]) > peak) peak = std::abs(l[j]);
+            std::this_thread::sleep_for(std::chrono::microseconds(10667));
+        }
+    });
+    const auto until = [&](auto done) { for (int i = 0; i < 160 && !done(); i++) pump(.25); return bool(done()); };
+    const auto has = [&](const char* s) { return stateOf(c).find(s) != std::string::npos; };
+    const bool vital = has("\"settings\"");
+    printf("      %s\n", vital ? "there is a Vital" : "no Vital, so the organ");
+    want = 57;
+    check(until([&] { return peak > .01f; }), "plays a note");
+    void* parent = open(1100, 700);
+    const double u = 700 / 828.;
+    for (int round = 0; round < 2; round++) {
+        IPlugView* v = k->createView(ViewType::kEditor);
+        check(v && v->isPlatformTypeSupported(kType) == kResultTrue, "has an editor");
+        ViewRect r(0, 0, 1100, 700);
+        v->onSize(&r);
+        v->setFrame(&frame);
+        check(v->attached(parent, kType) == kResultOk, "opens its window");
+        pump(3);
+        for (int i = 0; i < (vital ? 6 : 2); i++) click(1081, int(97.7 * u)), pump(1);  // the arrow to the next page, as far as the filters or the stops
+        if (!vital) {
+            const char* on = round ? "\nbourdon16 0\n" : "\nbourdon16 1\n";
+            check(!has(on), "before");
+            click(int(1100 - 218 * u), int(502 * u));
+            check(until([&] { return has(on); }), "pulls a stop, and pushes it in");
+            mouse(Right, int(1100 - 218 * u), int(502 * u));
+            bool typed = false;
+            for (int i = 0; i < 120 && !typed; i++) pump(.25), typed = keys(round ? "0\r" : "6\r");
+            check(typed, "gets the keyboard");
+            const auto level = [&] { const std::string s = stateOf(c), k = "\nbourdon16_level "; const size_t at = s.find(k); return at == std::string::npos ? -1 : atof(s.c_str() + at + k.size()); };
+            check(until([&] { return std::abs(level() - (round ? .7 : .985)) < .01; }), "a right click takes a typed value");
+            printf("      %g\n", level());
+            v->setFrame(nullptr);
+            v->removed();
+            v->release();
+            check(true, "closes");
+            continue;
+        }
+        const char* on = round ? "\"filter_1_on\":0" : "\"filter_1_on\":1";
+        check(!has(on), "before");
+        click(int(1100 - 253 * u), int(150.6 * u));
+        check(until([&] { return has(on); }), "turns Vital's options");
+        mouse(Right, int(1100 - 195 * u), int(554 * u));
+        bool typed = false;
+        for (int i = 0; i < 120 && !typed; i++) pump(.25), typed = keys(round ? "75\r" : "25\r");
+        check(typed, "gets the keyboard");
+        check(until([&] { return has(round ? "\"filter_1_resonance\":0.75" : "\"filter_1_resonance\":0.25"); }), "a right click takes a typed value");
+        pump(2);
+        v->setFrame(nullptr);
+        v->removed();
+        v->release();
+        check(true, "closes");
+    }
+    want = 0;
+    pump(vital ? 2 : 6);
+    peak = 0;
+    pump(.5);
+    check(peak < .01f, "stops playing");
+    quit = true;
+    audio.join();
+    {   // another copy takes over the sound
+        IComponent* b = nullptr;
+        f->createInstance(cid, IComponent::iid, (void**)&b);
+        b->initialize(nullptr);
+        std::string state = stateOf(c);
+        MemoryStream m(state.data(), TSize(state.size()));
+        check(b->setState(&m) == kResultOk && (vital ? stateOf(b).find("\"filter_1_resonance\":0.75") != std::string::npos : stateOf(b) == state), "a saved sound loads");
+        if (const size_t own = state.find("\nown "); vital && own != std::string::npos) {  // from before there was an organ
+            const size_t line = state.find('\n', own + 1);
+            state.erase(own + 1, line - own + size_t(atoi(state.c_str() + own + 5)));
+            MemoryStream old(state.data(), TSize(state.size()));
+            check(b->setState(&old) == kResultOk && stateOf(b).find("\nvoice 0\n") != std::string::npos && stateOf(b).find("\"filter_1_resonance\":0.75") != std::string::npos, "one from before the organ, too");
+        }
+        b->terminate();
+        b->release();
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
 #ifdef _WIN32
@@ -223,6 +345,19 @@ int main(int argc, char** argv) {
     p->setupProcessing(s);
     c->setActive(true);
     p->setProcessing(true);
+    if (!c->getBusCount(kAudio, kInput)) {
+        instrument(c, p, k, f, ci.cid);
+        p->setProcessing(false);
+        c->setActive(false);
+        k->release();
+        p->release();
+        c->terminate();
+        c->release();
+        f->release();
+        printf(fails ? "%d FAILED\n" : "all fine\n", fails);
+        fflush(stdout);
+        _Exit(fails != 0);  // a Vital is never unloaded
+    }
     std::atomic<bool> quit{false};
     std::atomic<int> bad{0}, blocks{0};
     std::thread audio([&] {

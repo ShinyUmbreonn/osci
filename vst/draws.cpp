@@ -294,7 +294,7 @@ void DrawsView::open(const std::string& file) {
     }
     file_ = file;
     look_.on = onWas_ = true;
-    scope_.st.source = 0;
+    scope_.st.source = scope_.liveSource;
     scope_.panel.invalidate();
 }
 

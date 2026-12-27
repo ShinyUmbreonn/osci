@@ -7,6 +7,7 @@
 #include <atomic>
 #include <clap/clap.h>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -115,4 +116,7 @@ private:
 };
 
 std::string base64(const std::vector<int16_t>& samples);
-std::string vitalDir();                    // where Vital keeps presets and such
+std::filesystem::path vitalDir();          // where Vital keeps presets and such
+// Paths and names are UTF-8 on every system.
+inline std::string utf8(const std::filesystem::path& p) { const std::u8string s = p.u8string(); return {s.begin(), s.end()}; }
+inline std::filesystem::path pathOf(const std::string& s) { return std::u8string(s.begin(), s.end()); }

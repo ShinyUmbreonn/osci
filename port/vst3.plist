@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>osci</string>
-  <key>CFBundleExecutable</key><string>osci</string>
-  <key>CFBundleIdentifier</key><string>io.github.shinyumbreonn.osci.vst3</string>
+  <key>CFBundleName</key><string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
+  <key>CFBundleExecutable</key><string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
+  <key>CFBundleIdentifier</key><string>io.github.shinyumbreonn.${MACOSX_BUNDLE_EXECUTABLE_NAME}.vst3</string>
   <key>CFBundlePackageType</key><string>BNDL</string>
   <key>CFBundleSignature</key><string>????</string>
   <key>CFBundleVersion</key><string>0.4.5</string>

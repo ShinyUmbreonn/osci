@@ -35,6 +35,8 @@ public:
     void tabs(int* v, std::vector<std::string> options);
     // A knob without the dial, for what is mostly turned elsewhere.
     void value(const char* label, float* v, float def, std::function<std::string()> text, bool centred = false);
+    // An organ stop: a click pulls it or pushes it in, dragging makes it louder or softer.
+    void stop(const char* label, bool* on, float* v, float def, std::function<std::string()> text);
     // Room for a picture that somebody else draws over the panel. Touches come as 0..1 from its bottom left.
     struct Touch { enum { Press, Twice, Drag, Release, Wheel } what; float x, y, d; bool fine; };
     int area(float h, std::function<void(const Touch&)> touch);
@@ -42,6 +44,7 @@ public:
     std::vector<Place> areas() const;      // on this page
     bool popup(Place& p) const;            // what is open on top of everything
     void endRow();
+    std::function<int(int)> leads;         // may send the arrows of a section elsewhere
     void show(int page) { if (page != shown_) go(page); }
     int shown() const { return shown_; }
 
@@ -156,6 +159,7 @@ private:
     float cy_ = 54;
     size_t rowStart_ = 0;
     int w_ = 0, h_ = 0, active_ = -1, hot_ = -1;
+    float pulled_ = 0;                    // how far the mouse went since it took a stop
     bool hotBack_ = false;                // of a section's two arrows, the left one
     float s_ = 1;
     bool dirtyAll_ = true, dirtyStatus_ = true, ok_ = true;

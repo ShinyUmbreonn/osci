@@ -6,6 +6,7 @@
     { "name": "cairo", "default-features": false, "features": ["freetype"] },
     { "name": "freetype", "default-features": false },
     "libsndfile",
-    "miniaudio"
+    "miniaudio",
+    "nlohmann-json"
   ]
 }

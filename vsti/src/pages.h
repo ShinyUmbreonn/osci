@@ -1,8 +1,10 @@
-// Vital's options as pages of osci's panel. Lives on the editor's drawing thread.
+// Every instrument's options as pages of osci's panel. Lives on the editor's drawing thread.
 #pragma once
+#include "builtin.h"
 #include "engine.h"
 #include "graphs.h"
 #include "panel.h"
+#include <array>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -12,15 +14,18 @@
 
 class Pages {
 public:
-    static constexpr int First = 3;        // osci's own pages come before: the scope, its looks, its text
-    Pages(Engine& e, Panel& p, std::shared_ptr<Probe> probe) : e_(e), p_(p), probe_(std::move(probe)), meter_(*probe_) {}
+    // osci's own pages come first: the scope, its looks, its text. Then those of the instruments.
+    static constexpr int First = 3, OrganPage = 18, DrumPage = 24, End = 25;
+    Pages(Engine& e, Builtin& b, Panel& p, std::shared_ptr<Probe> probe) : e_(e), own_(b), p_(p), probe_(std::move(probe)), meter_(*probe_) {}
     void build();
+    int first() const;                     // of the instrument that plays; 0: it has none
     void sync();                           // every frame: knobs follow Vital, Vital follows the knobs
     void draw(int left, int winH, const CrtSettings& look, double dt);  // the graphs, over the panel
     void chooser(int page);                // the line that leads to all other pages
     std::string message();                 // something to tell, once
     std::vector<std::string> missing() const;  // options that no page shows
     static const std::vector<std::string>& names();
+    bool within(int page) const;           // one of the instrument that plays
 
 private:
     using Opt = std::function<int()>;      // which option it is may change with the tab
@@ -35,6 +40,20 @@ private:
         int count = 2;
     };
     Engine& e_;
+    Builtin& own_;
+    // The options of both: the built-in ones count from here.
+    static constexpr int Own = 100000;
+    float value(int i) const { return i >= Own ? own_.value(i - Own) : e_.value(i); }
+    void turn(int i, float v) { i >= Own ? own_.turn(i - Own, v) : e_.turn(i, v); }
+    float usual(int i) const { return i >= Own ? own_.controls()[size_t(i - Own)].def : e_.options()[size_t(i)].def; }
+    std::string text(int i) { return i >= Own ? own_.controls()[size_t(i - Own)].say(own_.value(i - Own)) : e_.text(i); }
+    std::string say(int i, float x) { return i >= Own ? own_.controls()[size_t(i - Own)].say(x) : e_.say(i, double(x)); }
+    bool centred(int i) const { return i >= 0 && (i >= Own ? own_.controls()[size_t(i - Own)].centred : e_.options()[size_t(i)].centred); }
+    bool vital_ = false;                   // it's installed
+    void organ();
+    void division(int which, const char* title);
+    void drum();
+    void pull(const std::vector<const char*>& keys);  // these stops and no others
     Panel& p_;
     std::shared_ptr<Probe> probe_;
     std::shared_ptr<bool> here_ = std::make_shared<bool>(true);  // jobs left behind on main check it
@@ -76,10 +95,12 @@ private:
     int editIs_ = -1, editVersion_ = -1;
     bool edited_ = false, round_ = false, roundWas_ = false;
     float zoom_ = 1;                       // of the envelope
+    std::vector<float> waveOf_, wave_, room_, hitOf_, hit_;   // of the organ, its room, the drum
+    std::array<float, 2> roomOf_{};
     struct Pull { Opt x, y, z; std::function<Graph::Dot()> at; std::function<std::pair<float, float>()> per; std::function<bool()> when; };
     Graph& graph(float h, std::vector<Pull> pulls = {}, const std::string& lit = "");
     Pull at(const std::string& x, float x0, float x1, const std::string& y, float y0, float y1, const std::string& z = "");
-    float v(const Opt& o) const { const int i = o(); return i < 0 ? 0 : e_.value(i); }
+    float v(const Opt& o) const { const int i = o(); return i < 0 ? 0 : value(i); }
     void add(const Opt& o, float d);
     std::vector<float> ask(const std::string& kind, const std::vector<std::string>& depends, size_t also, std::function<std::vector<float>(Probe&, const Probe::Values&)> how);
     std::map<std::string, std::vector<int>> groups_;

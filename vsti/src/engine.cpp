@@ -5,20 +5,99 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
+#ifdef _WIN32
+#include <windows.h>
+#include <shlobj.h>
+#else
+#include <dlfcn.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+#endif
 
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
 
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-std::string vitalDir() {
-    const char* home = getenv("HOME");
-    return std::string(home ? home : "") + "/Documents/Vital";
+// --- where things are
+
+static std::string slurp(const fs::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    std::ostringstream o;
+    o << f.rdbuf();
+    return o.str();
+}
+
+#ifdef _WIN32
+static fs::path known(REFKNOWNFOLDERID id) {
+    PWSTR p = nullptr;
+    const fs::path o = SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) ? fs::path(p) : fs::path();
+    CoTaskMemFree(p);
+    return o;
+}
+static fs::path settingsDir() { return known(FOLDERID_RoamingAppData) / "vital"; }
+static fs::path usualDir() { return known(FOLDERID_Documents) / "Vital"; }
+static std::vector<fs::path> plugins() {  // CLAP names these places
+    std::vector<fs::path> p;
+    for (REFKNOWNFOLDERID id : {FOLDERID_UserProgramFilesCommon, FOLDERID_ProgramFilesCommon})
+        if (const fs::path at = known(id); !at.empty()) p.push_back(at / "CLAP" / "Vital.clap");
+    return p;
+}
+static const clap_plugin_entry* library(const fs::path& path, std::string& error) {
+    HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);  // never freed
+    if (!m) error = "Vital can't be loaded (error " + std::to_string(GetLastError()) + ")";
+    return m ? reinterpret_cast<const clap_plugin_entry*>(reinterpret_cast<void*>(GetProcAddress(m, "clap_entry"))) : nullptr;
+}
+#else
+static fs::path home() { const char* h = getenv("HOME"); return h ? h : ""; }
+#ifdef __APPLE__
+static fs::path settingsDir() { return home() / "Library/Application Support/vital"; }
+static fs::path usualDir() { return home() / "Music/Vital"; }
+static std::vector<fs::path> plugins() { return {home() / "Library/Audio/Plug-Ins/CLAP/Vital.clap", "/Library/Audio/Plug-Ins/CLAP/Vital.clap"}; }
+#else
+static fs::path settingsDir() { return home() / ".vital"; }
+static fs::path usualDir() {
+    const char* x = getenv("XDG_DATA_HOME");
+    return (x && *x ? fs::path(x) : home() / ".local/share") / "vital";
+}
+static std::vector<fs::path> plugins() { return {home() / ".clap/Vital.clap", "/usr/lib/clap/Vital.clap", "/usr/local/lib/clap/Vital.clap"}; }
+#endif
+static const clap_plugin_entry* library(const fs::path& path, std::string& error) {
+#ifdef __APPLE__
+    std::error_code ec;
+    if (fs::is_directory(path, ec)) {  // a bundle; never released
+        const std::string s = path.string();
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8*>(s.data()), CFIndex(s.size()), true);
+        CFBundleRef b = url ? CFBundleCreate(nullptr, url) : nullptr;
+        if (url) CFRelease(url);
+        CFErrorRef why = nullptr;
+        if (b && CFBundleLoadExecutableAndReturnError(b, &why)) return static_cast<const clap_plugin_entry*>(CFBundleGetDataPointerForName(b, CFSTR("clap_entry")));
+        error = "Vital can't be loaded (error " + std::to_string(why ? CFErrorGetCode(why) : 0) + ")";
+        if (why) CFRelease(why);
+        return nullptr;
+    }
+#endif
+    void* m = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
+    if (!m) error = dlerror();
+    return m ? static_cast<const clap_plugin_entry*>(dlsym(m, "clap_entry")) : nullptr;
+}
+#endif
+
+fs::path vitalDir() {  // people can put it elsewhere, which its settings know
+    const Json j = Json::parse(slurp(settingsDir() / "Vital.config"), nullptr, false);
+    std::error_code ec;
+    if (j.is_object() && j.contains("data_directory") && j["data_directory"].is_string())
+        if (const fs::path p = pathOf(j["data_directory"].get<std::string>()); fs::is_directory(p, ec)) return p;
+#if !defined(_WIN32) && !defined(__APPLE__)
+    // The Windows version leaves its sounds here when it runs in Wine.
+    if (const fs::path documents = home() / "Documents/Vital"; fs::is_directory(documents, ec)) return documents;
+#endif
+    return usualDir();
 }
 
 // "0.000499534 secs" says too much for a small knob.
@@ -61,13 +140,13 @@ bool Engine::open(std::string& error) {
     static const clap_plugin_factory* factory = nullptr;
     {
         std::lock_guard g(once);
-        const char* own = getenv("OSCIVSTI_VITAL");
-        const std::string home = getenv("HOME") ? getenv("HOME") : "";
-        for (const std::string& path : {std::string(own ? own : ""), home + "/.clap/Vital.clap", std::string("/usr/lib/clap/Vital.clap"), std::string("/usr/local/lib/clap/Vital.clap")}) {
-            if (factory || path.empty() || !fs::exists(path)) continue;
-            void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
-            auto* entry = lib ? static_cast<const clap_plugin_entry*>(dlsym(lib, "clap_entry")) : nullptr;
-            if (!entry || !entry->init(path.c_str())) { error = lib ? "Vital didn't start" : dlerror(); continue; }
+        std::vector<fs::path> places = plugins();
+        if (const char* own = getenv("OSCIVSTI_VITAL")) places = {own};
+        std::error_code ec;
+        for (const fs::path& path : places) {
+            if (factory || !fs::exists(path, ec)) continue;
+            const clap_plugin_entry* entry = library(path, error);
+            if (!entry || !entry->init(utf8(path).c_str())) { if (error.empty()) error = "Vital didn't start"; continue; }
             factory = static_cast<const clap_plugin_factory*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
         }
     }
@@ -312,17 +391,10 @@ bool Engine::load(const std::string& s, std::string& error) {
     return ok;
 }
 
-static std::string slurp(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    std::ostringstream o;
-    o << f.rdbuf();
-    return o.str();
-}
-
 bool Engine::loadPreset(const std::string& path, std::string& error) {
-    Json j = Json::parse(slurp(path), nullptr, false);
+    Json j = Json::parse(slurp(pathOf(path)), nullptr, false);
     if (!j.is_object()) { error = "that file is broken"; return false; }
-    j["preset_name"] = fs::path(path).stem().string();
+    j["preset_name"] = utf8(pathOf(path).stem());
     return load(j.dump(), error);
 }
 
@@ -332,37 +404,37 @@ bool Engine::savePreset(std::string& name, std::string& error) {
     Json j = Json::parse(save(), nullptr, false);
     if (!j.is_object()) { error = "Vital didn't answer"; return false; }
     std::string base = name.empty() ? "oscivsti" : name;
-    for (char& c : base) if (c == '/') c = ' ';
+    for (char& c : base) if (strchr("/\\:*?\"<>|", c)) c = ' ';
     // "Pad 3" goes on as "Pad 4", not as "Pad 3 2".
     int n = 1;
     if (const size_t at = base.find_last_not_of("0123456789"); at != std::string::npos && at + 1 < base.size() && at > 0 && base[at] == ' ' && base.size() - at < 5) n = atoi(base.c_str() + at + 1), base.resize(at);
-    const fs::path dir = fs::path(vitalDir()) / "User" / "Presets";
+    const fs::path dir = vitalDir() / "User" / "Presets";
     std::error_code ec;
     fs::create_directories(dir, ec);
     fs::path to;
-    do name = base + " " + std::to_string(++n), to = dir / (name + ".vital"); while (fs::exists(to, ec));
+    do name = base + " " + std::to_string(++n), to = dir / pathOf(name + ".vital"); while (fs::exists(to, ec));
     j["preset_name"] = name;
     std::ofstream f(to, std::ios::binary);
     f << j.dump();
     f.close();
-    if (!f) { error = "can't write to " + dir.string(); return false; }
+    if (!f) { error = "can't write to " + utf8(dir); return false; }
     std::lock_guard g(lock_);
     sound_.name = name;
     return true;
 }
 
 bool Engine::loadTable(int osc, const std::string& path, std::string& error) {
-    Json t = Json::parse(slurp(path), nullptr, false), j = Json::parse(save(), nullptr, false);
+    Json t = Json::parse(slurp(pathOf(path)), nullptr, false), j = Json::parse(save(), nullptr, false);
     if (!t.is_object() || !t.contains("groups") || !j.is_object()) { error = "that isn't a wavetable"; return false; }
-    t["name"] = fs::path(path).stem().string();
+    t["name"] = utf8(pathOf(path).stem());
     j["settings"]["wavetables"][size_t(osc)] = std::move(t);
     return load(j.dump(), error);
 }
 
 bool Engine::loadShape(int lfo, const std::string& path, std::string& error) {
-    Json t = Json::parse(slurp(path), nullptr, false), j = Json::parse(save(), nullptr, false);
+    Json t = Json::parse(slurp(pathOf(path)), nullptr, false), j = Json::parse(save(), nullptr, false);
     if (!t.is_object() || !t.contains("points") || !j.is_object()) { error = "that isn't an LFO shape"; return false; }
-    t["name"] = fs::path(path).stem().string();
+    t["name"] = utf8(pathOf(path).stem());
     j["settings"]["lfos"][size_t(lfo)] = std::move(t);
     return load(j.dump(), error);
 }
@@ -394,7 +466,7 @@ std::string base64(const std::vector<int16_t>& v) {
 
 // A WAV file: 16, 24 or 32 bits, or floats.
 bool Engine::loadSample(const std::string& path, std::string& error) {
-    const std::string d = slurp(path);
+    const std::string d = slurp(pathOf(path));
     const auto u = [&](size_t at, int n) { uint32_t v = 0; for (int i = n; i-- > 0;) v = v << 8 | (at + size_t(i) < d.size() ? uint8_t(d[at + size_t(i)]) : 0); return v; };
     uint32_t kind = 0, channels = 0, rate = 0, bits = 0;
     size_t from = 0, size = 0;
@@ -421,7 +493,7 @@ bool Engine::loadSample(const std::string& path, std::string& error) {
     }
     Json j = Json::parse(save(), nullptr, false);
     if (!j.is_object()) { error = "Vital didn't answer"; return false; }
-    Json s = {{"name", fs::path(path).stem().string()}, {"length", frames}, {"sample_rate", rate}, {"samples", base64(side[0])}};
+    Json s = {{"name", utf8(pathOf(path).stem())}, {"length", frames}, {"sample_rate", rate}, {"samples", base64(side[0])}};
     if (channels > 1) s["samples_stereo"] = base64(side[1]);
     j["settings"]["sample"] = std::move(s);
     return load(j.dump(), error);

@@ -9,7 +9,11 @@
 #include <functional>
 #include <stdexcept>
 
-@interface OsciEditorView2026 : NSView {
+// Every plug-in needs its own name for this: a program knows only one class of each.
+#ifndef OSCI_VIEW
+#define OSCI_VIEW OsciEditorView2026
+#endif
+@interface OSCI_VIEW : NSView {
 @public
     std::function<void(WinEvent)> post;
     std::function<void(unsigned)> text;
@@ -17,7 +21,7 @@
 }
 @end
 
-@implementation OsciEditorView2026
+@implementation OSCI_VIEW
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent*)e { return YES; }
@@ -61,7 +65,7 @@
 
 // The view belongs to the main thread; the drawing thread uses the GL context under its lock.
 class MacWindow : public HostWindow {
-    OsciEditorView2026* view_ = nil;
+    OSCI_VIEW* view_ = nil;
     NSOpenGLContext* ctx_ = nil;
     NSTimer* timer_ = nil;
     std::atomic<int> w_{1}, h_{1};
@@ -91,7 +95,7 @@ public:
         if (!f) return false;
         ctx_ = [[NSOpenGLContext alloc] initWithFormat:f shareContext:nil];
         if (!ctx_) return false;
-        view_ = [[OsciEditorView2026 alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+        view_ = [[OSCI_VIEW alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
         view_->post = [this](WinEvent e) { post(e); };
         view_->text = [this](unsigned c) { postText(c); };
         view_->cross = view_->typing = false;

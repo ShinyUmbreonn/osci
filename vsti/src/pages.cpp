@@ -17,7 +17,8 @@ static constexpr int kEffectCount = 9;
 
 const std::vector<string>& Pages::names() {
     static const std::vector<string> n = {"Scope", "Looks + drawing", "", "Sound", "Oscillators", "Unison", "Sample", "Filters", "Envelopes", "LFOs", "Random", "Modulation",
-                                          "Effects", "Chorus + flanger", "Phaser + distortion", "Delay + reverb", "Compressor", "Equalizer"};
+                                          "Effects", "Chorus + flanger", "Phaser + distortion", "Delay + reverb", "Compressor", "Equalizer",
+                                          "Great", "Swell", "Choir", "Solo", "Pedal", "Wind + room", "Nes noise"};
     return n;
 }
 
@@ -38,6 +39,7 @@ static string loud(const string& s) {
 string Pages::cased(const string& s) const { return p_.cased(loud(s)); }
 
 int Pages::need(const string& name) {
+    if (const int i = own_.find(name); i >= 0) return Own + i;
     const int i = e_.find(name);
     if (i < 0) error_ = "this Vital has no \"" + name + "\"";
     else shown_[size_t(i)] = true;
@@ -62,19 +64,19 @@ void Pages::knob(const char* label, Opt option, bool centred, bool small) {
     Bind& b = binds_.emplace_back();
     b.option = std::move(option);
     const int i = b.option();
-    const float def = i >= 0 ? e_.options()[size_t(i)].def : 0;
-    const auto text = [this, &b] { const int i = b.option(); return i < 0 ? string("-") : e_.text(i); };
+    const float def = i >= 0 ? usual(i) : 0;
+    const auto text = [this, &b] { const int i = b.option(); return i < 0 ? string("-") : this->text(i); };
     if (small) p_.value(label, &b.f, def, text, centred);
     else p_.knob(label, &b.f, def, text, centred);
-    p_.says([this, &b](float x) { const int i = b.option(); return i < 0 ? string("-") : e_.say(i, double(x)); });
+    p_.says([this, &b](float x) { const int i = b.option(); return i < 0 ? string("-") : say(i, x); });
 }
 void Pages::knob(const char* label, const string& option) {
     const Opt o = opt(option);
-    knob(label, o, o() >= 0 && e_.options()[size_t(o())].centred);
+    knob(label, o, centred(o()));
 }
 void Pages::value(const char* label, const string& option) {
     const Opt o = opt(option);
-    knob(label, o, o() >= 0 && e_.options()[size_t(o())].centred, true);
+    knob(label, o, centred(o()), true);
 }
 
 void Pages::list(const char* label, const string& option) {
@@ -84,7 +86,9 @@ void Pages::list(const char* label, const string& option) {
     Bind& b = binds_.emplace_back();
     b.option = o;
     b.kind = Bind::List;
-    std::vector<string> c = e_.options()[size_t(i)].choices;
+    std::vector<string> c;
+    if (i < Own) c = e_.options()[size_t(i)].choices;
+    else for (int n = own_.controls()[size_t(i - Own)].choices, k = 0; k < n; k++) c.push_back(say(i, float(k) / float(n - 1)));
     if (c.size() < 2) c = {"0", "1"};
     for (size_t k = 0; k < c.size(); k++) {
         if (c[k].empty()) c[k] = "Style " + std::to_string(k + 1);  // Vital has no words for some
@@ -113,7 +117,7 @@ void Pages::snap(const string& option) {
 }
 
 void Pages::chooser(int page) {
-    p_.choose("PAGE", [this] { std::vector<string> n; for (const string& s : names()) if (!s.empty()) n.push_back(cased(s)); return n; },
+    p_.choose("PAGE", [this] { std::vector<string> n; for (size_t i = 0; i < names().size(); i++) if (!names()[i].empty() && (i < First || within(int(i)))) n.push_back(cased(names()[i])); return n; },
               [this, page] { return page == 2 ? cased("Text") : cased(names()[size_t(page)]); },
               [this](const string& n) { for (size_t i = 0; i < names().size(); i++) if (cased(names()[i]) == n) return p_.show(int(i)); });
 }
@@ -122,8 +126,15 @@ void Pages::begin(const char* title) {
     whole();
     p_.page(page_);
     chooser(page_);
-    p_.section(title, page_ + 1 == int(names().size()) ? 0 : page_ + 1, page_ == First ? 1 : page_ - 1);
+    const int next = page_ + 1;
+    p_.section(title, next == OrganPage || next == DrumPage || next == End ? 0 : next, page_ == First || page_ == OrganPage || page_ == DrumPage ? 1 : page_ - 1);
     page_++;
+}
+
+int Pages::first() const { return own_.voice() == Builtin::Organ ? OrganPage : own_.voice() == Builtin::Drum ? DrumPage : vital_ ? First : 0; }
+bool Pages::within(int page) const {
+    const int a = first();
+    return a && page >= a && page < (a == First ? OrganPage : a == OrganPage ? DrumPage : End);
 }
 
 // Work for the host's thread. What went wrong is shown.
@@ -153,8 +164,8 @@ static std::map<string, string> filesOf(const char* folder, const char* ending) 
         if (i->path().extension() != ending) continue;
         const fs::path in = i->path().lexically_relative(root);
         if (std::none_of(in.begin(), in.end(), [&](const fs::path& p) { return p == folder; })) continue;
-        const string name = i->path().stem().string(), pack = in.begin()->string();
-        found[pack + " / " + name] = i->path().string();
+        const string name = utf8(i->path().stem()), pack = utf8(*in.begin());
+        found[pack + " / " + name] = utf8(i->path());
     }
     return found;
 }
@@ -181,8 +192,8 @@ void Pages::files(const char* label, const char* folder, const char* ending, std
 void Pages::add(const Opt& o, float d) {
     const int i = o ? o() : -1;
     if (i < 0) return;
-    const float was = e_.value(i), to = std::clamp(was + d, 0.f, 1.f);
-    if (to != was) e_.turn(i, to);
+    const float was = value(i), to = std::clamp(was + d, 0.f, 1.f);
+    if (to != was) turn(i, to);
 }
 
 Pages::Pull Pages::at(const string& x, float x0, float x1, const string& y, float y0, float y1, const string& z) {
@@ -216,7 +227,7 @@ Graph& Pages::graph(float h, std::vector<Pull> pulls, const string& lit) {
     g.twice = [this, all](int i, float, float) {
         if (i < 0) return;
         const Pull& p = (*all)[size_t(i)];
-        for (const Opt* o : {&p.x, &p.y, &p.z}) if (*o && (*o)() >= 0) e_.turn((*o)(), e_.options()[size_t((*o)())].def);
+        for (const Opt* o : {&p.x, &p.y, &p.z}) if (*o && (*o)() >= 0) turn((*o)(), usual((*o)()));
     };
     return g;
 }
@@ -693,7 +704,169 @@ void Pages::move(int by) {
     e_.turn(i0, float(code / 362879.));
 }
 
+// --- the organ and the drum
+
+void Pages::pull(const std::vector<const char*>& keys) {
+    for (const Stop& s : stops()) {
+        const bool on = std::any_of(keys.begin(), keys.end(), [&](const char* k) { return !strcmp(k, s.key); });
+        const int i = own_.find(s.shown);
+        if ((own_.value(i) > .5f) != on) own_.turn(i, on);
+    }
+}
+
+void Pages::division(int which, const char* title) {
+    begin(title);
+    graph(144).draw = [this](Trace& t) {  // what all pulled stops add up to
+        const auto* v = own_.values() + 1;
+        std::vector<float> now;
+        for (size_t i = 0; i < 2 * stops().size(); i++) now.push_back(v[OrganSound::Knobs + i]);
+        if (now != waveOf_) waveOf_ = now, wave_ = OrganSound::wave(v, 1200);
+        std::vector<float> y;
+        for (float x : wave_) y.push_back(.5f + .47f * x);
+        t.line(y);
+    };
+    row();
+    p_.button("SOFT", [this] { pull({"gedackt8", "aeoline8", "dulciana8", "subbass16"}); });
+    p_.button("FLUTES", [this] { pull({"flute8", "flute4", "gedackt8", "nazard", "piccolo2", "subbass16"}); });
+    p_.button("BRIGHT", [this] { pull({"principal8", "octave4", "octave2", "mixture", "subbass16", "pedoctave8", "choral4"}); });
+    p_.button("FULL", [this] { pull({"bourdon16", "principal8", "flute8", "octave4", "quint3", "octave2", "mixture", "scharf", "trumpet8", "clarion4", "gedackt8", "viola8", "swflute4", "cymbal", "cornopean8", "oboe8",
+                                     "tuba8", "contra32", "subbass16", "principal16", "pedoctave8", "choral4", "pedmixture", "bombarde16", "pedtrumpet8"}); });
+    p_.button("LEAD", [this] {  // all the metal at once, in a big church
+        pull({"gtprincipal16", "principal8", "octave4", "quint3", "octave2", "mixture", "scharf", "trumpet16", "trumpet8", "clarion4", "cymbal", "sobombarde16", "ophicleide8", "tuba8", "chamade8", "militaire8",
+              "principal16", "pedoctave8", "pedmixture", "contra32", "bombarde32", "bombarde16", "ophicleide16", "pedtrumpet8"});
+        for (auto [name, v] : {std::pair{"Organ Level", .58f}, {"Organ Swell Box", 1.f}, {"Organ Room", .5f}, {"Organ Room Time", .75f}, {"Organ Room Size", .85f}}) own_.turn(own_.find(name), v);
+    });
+    p_.button("NONE", [this] { pull({}); });
+    static const char* sorts[] = {"PRINCIPALS", "FLUTES", "STRINGS", "REEDS"};
+    int in = -1, n = 0;
+    for (const Stop& s : stops()) {
+        if (s.division != which) continue;
+        if (in != s.sort) in = s.sort, n = 0, head(sorts[in]);
+        Bind& on = binds_.emplace_back();
+        on.option = opt(s.shown);
+        on.kind = Bind::Switch;
+        Bind& b = binds_.emplace_back();
+        b.option = opt(s.shown + " Level");
+        const int i = b.option();
+        p_.stop(s.label, &on.b, &b.f, usual(i), [this, i] { return text(i); });
+        p_.says([this, i](float x) { return say(i, x); });
+        if (++n % 2 == 0) row();
+    }
+    row();
+}
+
+void Pages::organ() {
+    page_ = OrganPage;
+    static const char* titles[] = {"GREAT", "SWELL", "CHOIR", "SOLO", "PEDAL"};
+    for (int d = 0; d < Stop::Divisions; d++) division(d, titles[d]);
+
+    begin("WIND");
+    knob("LEVEL", "Organ Level"); knob("SPEECH", "Organ Speech"); knob("WIND", "Organ Wind"); knob("OUT OF TUNE", "Organ Out Of Tune");
+    row();
+    head("SWELL + TREMULANT");
+    flip("TREMULANT", "Organ Tremulant");
+    row();
+    knob("SWELL BOX", "Organ Swell Box"); knob("SPEED", "Organ Tremulant Speed"); knob("DEPTH", "Organ Tremulant Depth");
+    row();
+    head("PEDAL");
+    flip("PEDAL ALONE ON ITS KEYS", "Organ Pedal Alone");
+    row();
+    value("PEDAL PLAYS UP TO", "Organ Pedal Up To");
+    row();
+    head("ROOM");
+    const Opt mix = opt("Organ Room"), secs = opt("Organ Room Time"), size = opt("Organ Room Size");
+    graph(150, {at("Organ Room Time", .1f, .95f, "Organ Room", .06f, .96f, "Organ Room Size")}).draw = [=, this](Trace& t) {
+        // A clap in it, really. Six seconds, from its loudest down to -60 dB.
+        static constexpr int Rate = 12000, Bins = 240;
+        const std::array<float, 2> now = {v(size), v(secs)};
+        if (now != roomOf_ || room_.empty()) {
+            roomOf_ = now;
+            Room r;
+            r.start(Rate);
+            r.set(std::round(now[0] * 50) / 50, OrganSound::seconds(now[1]));
+            std::vector<float> in(6 * Rate, 0.f), l(in), q(in);
+            in[0] = 1;
+            r.run(in.data(), in.data(), l.data(), q.data(), int(in.size()), 1);
+            room_.assign(Bins, 0);
+            for (size_t i = 0; i < l.size(); i++) { float& m = room_[i * Bins / l.size()]; m = std::max(m, std::abs(l[i])); }
+            const float most = std::max(1e-9f, *std::max_element(room_.begin(), room_.end()));
+            for (float& x : room_) x = std::max(0.f, 1 + 20 * std::log10(std::max(x / most, 1e-9f)) / 60);
+        }
+        for (size_t i = 0; i < room_.size(); i++) {  // up and down, as loud as it is
+            const float x = float(i) / float(room_.size()), y = room_[i] * (.06f + .9f * v(mix)) * .5f;
+            t.to(x, .5f + y, i ? .5f : 0);
+            t.to(x, .5f - y, .5f);
+        }
+    };
+    row();
+    knob("ROOM", "Organ Room"); knob("RINGS FOR", "Organ Room Time"); knob("SIZE", "Organ Room Size");
+    row();
+}
+
+void Pages::drum() {
+    page_ = DrumPage;
+    const auto knobs = [this] { return own_.values() + 1 + OrganSound::Knobs + 2 * stops().size(); };
+    begin("NES NOISE");
+    graph(150).draw = [this, knobs](Trace& t) {  // a hit on middle C, as it is
+        const auto* v = knobs();
+        const float secs = DrumSound::length(int(std::lround(v[DrumSound::Decay] * 15))) * 1.05f;
+        std::vector<float> now(v, v + DrumSound::Knobs);
+        if (now != hitOf_) hitOf_ = now, hit_ = DrumSound::hit(v, 48000, secs);
+        static constexpr size_t Bins = 320;
+        for (size_t i = 0; i < Bins; i++) {
+            float lo = 9, hi = -9;
+            for (size_t k = i * hit_.size() / Bins; k < (i + 1) * hit_.size() / Bins; k++) lo = std::min(lo, hit_[k]), hi = std::max(hi, hit_[k]);
+            const float x = float(i) / Bins;
+            t.to(x, .5f + .6f * (i & 1 ? hi : lo), i ? .5f : 0);
+            t.to(x, .5f + .6f * (i & 1 ? lo : hi), .5f);
+        }
+    };
+    row();
+    const auto sound = [this](const char* name, int metal, int pitch, int slide, int decay) {
+        p_.button(name, [=, this] {
+            turn(need("Drum Mode"), float(metal));
+            turn(need("Drum Pitch"), float(pitch) / 15);
+            turn(need("Drum Slide"), float(slide + DrumSound::Slides / 2) / (DrumSound::Slides - 1));
+            turn(need("Drum Decay"), float(decay) / 15);
+        });
+    };
+    sound("KICK", 0, 8, -2, 2); sound("SNARE", 0, 10, 0, 3); sound("HAT", 0, 14, 0, 0); sound("CRASH", 0, 12, 0, 12); sound("METAL", 1, 12, 0, 4);
+    row();
+    list("MODE", "Drum Mode");
+    knob("PITCH", "Drum Pitch"); knob("SLIDE", "Drum Slide");
+    row();
+
+    head("VOLUME");
+    const Opt loud = opt("Drum Volume"), fall = opt("Drum Decay");
+    Pull p;                                // the corner where it begins, and where it is over
+    p.y = loud; p.at = [=, this] { return Graph::Dot{0, v(loud)}; }; p.per = [] { return std::pair{0.f, 1.f}; };
+    Pull q;
+    q.x = fall; q.at = [=, this] { return Graph::Dot{(std::round(v(fall) * 15) + 1) / 16, 0}; }; q.per = [] { return std::pair{16 / 15.f, 0.f}; };
+    graph(120, {p, q}).draw = [=, this](Trace& t) {
+        const float full = std::round(v(loud) * 15), end = (std::round(v(fall) * 15) + 1) / 16;
+        for (int i = 0; i < 15; i++) {     // the steps one hears
+            const float y = std::ceil(float(15 - i) * full / 15 - 1e-4f) / 15;
+            t.to(end * float(i) / 15, y, i ? 1 : 0);
+            t.to(end * float(i + 1) / 15, y, 1);
+        }
+        t.to(end, 0, 1);
+    };
+    row();
+    knob("VOLUME", "Drum Volume"); knob("DECAY", "Drum Decay");
+    row();
+
+    head("PLAYING");
+    list("KEYS", "Drum Keys");
+    list("CHANNELS", "Drum Channels");
+    row();
+}
+
 void Pages::build() {
+    organ();
+    drum();
+    page_ = First;
+    vital_ = !e_.options().empty();
+    if (!vital_) return p_.page(0), sync();
     shown_.assign(e_.options().size(), false);
     sound_ = e_.sound();
 
@@ -972,8 +1145,9 @@ void Pages::build() {
 }
 
 void Pages::sync() {
+    if (p_.shown() >= First && !within(p_.shown())) p_.show(first());
     if (const int v = e_.version(); v != version_) version_ = v, sound_ = e_.sound(), wireWas_ = -1, p_.invalidate();
-    if (!asked_ || sound_.tables != tablesAre_) {  // the probe plays the same ones
+    if (vital_ && (!asked_ || sound_.tables != tablesAre_)) {  // the probe plays the same ones
         asked_ = true;
         tablesAre_ = sound_.tables;
         e_.post([this, here = std::weak_ptr<bool>(here_), t = tablesAre_] {
@@ -998,7 +1172,7 @@ void Pages::sync() {
     for (Bind& b : binds_) {
         const int i = b.option();
         if (i < 0) continue;
-        const float v = e_.value(i);
+        const float v = value(i);
         const auto step = [&](float x) { return int(std::lround(x * float(b.count - 1))); };
         if (i != b.was || v != b.seen) {   // Vital's side changed
             const bool first = b.was == -2;
@@ -1006,7 +1180,7 @@ void Pages::sync() {
             b.f = v; b.i = step(v); b.b = v > .5f;
             if (!first) p_.invalidate();
         } else if (float n = b.kind == Bind::Knob ? b.f : b.kind == Bind::List ? (b.i == step(v) ? v : float(b.i) / float(b.count - 1)) : (b.b == (v > .5f) ? v : float(b.b)); n != v) {
-            e_.turn(i, n);
+            turn(i, n);
             b.seen = b.f = n;
             p_.invalidate();
         }

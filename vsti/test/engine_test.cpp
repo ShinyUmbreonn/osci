@@ -35,28 +35,28 @@ int main() {
     v.activate(48000, 512);
     check(play() > .01, "plays a note");
     std::map<std::string, std::vector<std::string>> files;
-    for (auto& f : fs::recursive_directory_iterator(vitalDir())) files[f.path().extension().string()].push_back(f.path().string());
+    for (auto& f : fs::recursive_directory_iterator(vitalDir())) files[utf8(f.path().extension())].push_back(utf8(f.path()));
     const auto each = [&](const char* ext, const char* what, auto load) {
         int good = 0, silent = 0; std::string bad;
         double worst = 0;
         for (auto& f : files[ext]) {
             const auto t = std::chrono::steady_clock::now();
             e.clear();
-            if (!load(f)) { bad += "\n        " + fs::path(f).filename().string() + ": " + e; continue; }
+            if (!load(f)) { bad += "\n        " + utf8(pathOf(f).filename()) + ": " + e; continue; }
             worst = std::max(worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count());
             good++;
-            if (play() < 1e-4) silent++, bad += "\n        silent: " + fs::path(f).filename().string();
+            if (play() < 1e-4) silent++, bad += "\n        silent: " + utf8(pathOf(f).filename());
         }
         printf("      %s: %d of %zu load, %d silent, slowest %.0f ms%s\n", what, good, files[ext].size(), silent, worst, bad.c_str());
     };
     each(".vital", "presets", [&](const std::string& f) { return v.loadPreset(f, e); });
     v.init();
-    each(".vitaltable", "wavetables", [&](const std::string& f) { return v.loadTable(0, f, e) && v.sound().table[0] == fs::path(f).stem(); });
+    each(".vitaltable", "wavetables", [&](const std::string& f) { return v.loadTable(0, f, e) && v.sound().table[0] == utf8(pathOf(f).stem()); });
     v.init();
-    each(".vitallfo", "lfo shapes", [&](const std::string& f) { return v.loadShape(2, f, e) && v.sound().shape[2] == fs::path(f).stem(); });
+    each(".vitallfo", "lfo shapes", [&](const std::string& f) { return v.loadShape(2, f, e) && v.sound().shape[2] == utf8(pathOf(f).stem()); });
     v.init();
     v.turn(v.find("Oscillator 1 Switch"), 0); v.turn(v.find("Sample Switch"), 1); v.tick();
-    each(".wav", "samples", [&](const std::string& f) { return v.loadSample(f, e) && v.sound().sample == fs::path(f).stem(); });
+    each(".wav", "samples", [&](const std::string& f) { return v.loadSample(f, e) && v.sound().sample == utf8(pathOf(f).stem()); });
     check(v.value(v.find("Sample Switch")) == 1, "a loaded sample leaves the options alone");
 
     v.init();
@@ -79,7 +79,7 @@ int main() {
     check(!v.load("{\"synth_version\":\"1.6.4\",\"settings\":{\"lfos\":[3]}}", e), "  of other kinds, too");
     { std::string t = v.save(); const size_t at = t.find("\"volume\":"); t.replace(at + 9, t.find_first_of(",}", at) - at - 9, "null"); check(v.load(t, e), "mends a lost number"); }
 
-    Panel panel; Pages pages(v, panel, std::make_shared<Probe>());
+    Builtin own; Panel panel; Pages pages(v, own, panel, std::make_shared<Probe>());
     pages.build();
     printf("      message: '%s'\n      options without a page:", pages.message().c_str());
     for (auto& m : pages.missing()) printf(" [%s]", m.c_str());

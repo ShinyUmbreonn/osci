@@ -56,6 +56,7 @@ public:
     void still(std::vector<Frame> loop, int rate) { if (held_ && !loop.empty()) loop_ = std::move(loop), loopRate_ = rate, loopAt_ = 0; }
     std::vector<std::vector<Frame>> strokes;
     int testSource = 2;     // the value of st.source that selects the generator
+    int liveSource = 0;     // and the one to go back to
 
     void init();            // needs a current GL context
     // more: adds to the second page. next: the page its arrow leads to.

@@ -8,4 +8,4 @@ cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=
   -DCMAKE_TOOLCHAIN_FILE="$VCPKG/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=osci-windows \
   -DVCPKG_OVERLAY_TRIPLETS="$PWD/port/triplets" -DVST3_SDK="$VST3_SDK" "$@"
 cmake --build build/win
-x86_64-w64-mingw32-strip build/win/osci.exe build/win/vst3/osci.vst3/Contents/x86_64-win/osci.vst3
+x86_64-w64-mingw32-strip build/win/osci.exe build/win/vst3/osci.vst3/Contents/x86_64-win/osci.vst3 build/win/vst3/oscivsti.vst3/Contents/x86_64-win/oscivsti.vst3
