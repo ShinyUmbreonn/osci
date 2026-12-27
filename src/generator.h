@@ -2,6 +2,8 @@
 // test generator, coupling, band-limited interpolation, amplifier bandwidth.
 #pragma once
 #include "audio.h"
+#include "pong.h"
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -13,6 +15,8 @@ public:
     static const char* const Names[];
     static const int Count;
     static constexpr int Draw = 5;  // the pattern that traces setDrawing()'s strokes
+    static constexpr int Game = 6;  // Pong
+    std::atomic<float> paddle{0};    // yours, in signal units
     void render(int which, double dt, std::vector<Frame>& out);
     // Strokes in signal units; may be called while another thread renders.
     void setDrawing(const std::vector<std::vector<Frame>>& strokes);
@@ -21,6 +25,11 @@ private:
     std::mutex lock_;
     std::vector<Frame> loop_;  // one 60 Hz pass over the drawing
     size_t at_ = 0;
+    Pong pong_;
+    std::vector<Frame> game_;  // the pass being played
+    std::vector<std::vector<Frame>> lines_;
+    size_t gameAt_ = 0;
+    int passes_ = 0;
     double t_ = 0, carry_ = 0;
 };
 

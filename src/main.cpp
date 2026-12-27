@@ -19,7 +19,7 @@ static void usage() {
          "    --source monitor|mic|test   input (default: what's playing)\n"
          "    --start SECONDS             where to begin in the first file\n"
          "    --target NAME               capture (or play files to) one PipeWire node (elsewhere: part of a device name)\n"
-         "    --pattern N                 test pattern 1-6 (implies --source test)\n"
+         "    --pattern N                 test pattern 1-7 (implies --source test)\n"
          "    --sound                     play the test pattern through the speakers too\n"
          "    --set NAME=VALUE            override a setting, names as in the settings file\n"
          "    --text \"SONG NAME\"         put text behind the trace\n"
@@ -30,7 +30,7 @@ static void usage() {
          "    --size WxH                  window or shot size\n"
          "    --fps N                     frame rate used by --shot (default 120)\n\n"
          "  Tab panel   F fullscreen   Space hold   P photo   R record video   W wave / XY   V 3D (experimental)   E erase   K keep (storage screen)   G phosphor   T tube\n"
-         "  S source    1-5 test patterns   D draw on the screen   Z undo stroke   J show lines joining strokes   M hear test pattern   6 Tek 5103N look   A fit   X/Y invert   arrows gain, intensity (Shift: brightness)   0 reset   Ctrl+Q quit\n"
+         "  S source    1-5 test patterns   7 pong   D draw on the screen   Z undo stroke   J show lines joining strokes   M hear test pattern   6 Tek 5103N look   A fit   X/Y invert   arrows gain, intensity (Shift: brightness)   0 reset   Ctrl+Q quit\n"
          "  O open files   [ ] seek 5 s   N / B next, previous file   click the bar under the tube to seek\n"
          "  Plays FLAC, WAV, AIFF, OGG, Opus and MP3; files can also be dropped on the window.");
 }
@@ -328,6 +328,7 @@ int main(int argc, char** argv) {
                 auto bump = [](float& v, float d) { v = std::clamp(v + d, 0.f, 1.f); };
                 SDL_Keycode k = e.key.key;
                 if (e.key.mod & SDL_KMOD_CTRL) { if (k == SDLK_Q) running = false; else if (k == SDLK_Z && scope.drawMode()) scope.undo(); break; }
+                if (scope.gameMode() && (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_W || k == SDLK_S)) break;  // read below
                 if (k == SDLK_UP) bump(st.gain, .02f);
                 else if (k == SDLK_DOWN) bump(st.gain, -.02f);
                 else if (k == SDLK_RIGHT) bump(e.key.mod & SDL_KMOD_SHIFT ? st.bright : st.intensity, .02f);
@@ -388,6 +389,12 @@ int main(int argc, char** argv) {
         double t = now(), dt = std::clamp(t - last, 1e-4, .1);
         last = t;
         if (!fresh && sync.poll(st)) panel.invalidate();
+        if (scope.gameMode() && !hold && !scope.caption.typing && !panel.typing() && SDL_GetKeyboardFocus() == win) {
+            const bool* on = SDL_GetKeyboardState(nullptr);
+            const int go = (on[SDL_SCANCODE_UP] || on[SDL_SCANCODE_W]) - (on[SDL_SCANCODE_DOWN] || on[SDL_SCANCODE_S]);
+            const float edge = Pong::H - Pong::Paddle;
+            if (go) scope.gen.paddle = std::clamp(std::clamp(scope.gen.paddle.load(), -edge, edge) + float(go * dt) * 1.9f, -edge, edge);
+        }
         simulate(dt);
         scope.draw(0, false);
         // Position bar; with the panel hidden it only appears while the mouse moves.

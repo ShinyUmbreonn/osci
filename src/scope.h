@@ -64,6 +64,7 @@ public:
     void step(const std::vector<Frame>& in, int rate, double dt);
 
     bool drawMode() const { return st.source == testSource && st.pattern == Generator::Draw; }
+    bool gameMode() const { return st.source == testSource && st.pattern == Generator::Game; }
     void startDraw() {
         st.source = testSource;
         st.pattern = Generator::Draw;
@@ -114,5 +115,7 @@ private:
     double messageUntil_ = 0;
     Theme shown_;           // the panel colours in use, whatever chose them
     void paintTheme();
+    bool gameWas_ = false;
+    Frame signalAt(float x, float y) const;  // the input that lands under the mouse
     void drawTo(float x, float y);
 };

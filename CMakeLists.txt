@@ -28,7 +28,7 @@ endif()
 find_path(MINIAUDIO_DIR miniaudio.h REQUIRED)
 
 add_library(core STATIC src/tap.cpp src/crt.cpp src/panel.cpp src/platform.cpp src/recorder.cpp src/scope.cpp src/caption.cpp
-  src/shape.cpp src/generator.cpp)
+  src/shape.cpp src/generator.cpp src/pong.cpp)
 target_include_directories(core PUBLIC src ${CAIRO_STATIC_INCLUDE_DIRS})
 target_compile_options(core PRIVATE -Wall -Wextra -Wno-missing-field-initializers -ffast-math -fno-finite-math-only)
 target_link_directories(core PUBLIC ${CAIRO_STATIC_LIBRARY_DIRS})

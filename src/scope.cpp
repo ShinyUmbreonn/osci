@@ -487,6 +487,8 @@ void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
     bool exposing = crt.exposing();
     crt.caption = caption.texture();
     if (exposing && hold) hold = false, panel.invalidate();  // a photo needs a running beam
+    if (gameMode() && !gameWas_) say(panel.keyboard ? "mouse or arrow keys, space pauses" : "move the mouse to play");
+    gameWas_ = gameMode();
     AmpSettings a = st.amp();
     beam_.clear();
     amp_.run(in, rate, dt, a, beam_);
@@ -513,10 +515,14 @@ void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
     }
 }
 
-void Scope::drawTo(float px, float py) {
+Frame Scope::signalAt(float px, float py) const {
     float x, y;
     Crt::aim((px - float(tube_.x)) / float(tube_.w), (py - float(tube_.y)) / float(tube_.h), st.crt(), x, y);
-    Frame f = inputFor(std::clamp(x, -5.3f, 5.3f), std::clamp(y, -4.3f, 4.3f), st.amp());
+    return inputFor(std::clamp(x, -5.3f, 5.3f), std::clamp(y, -4.3f, 4.3f), st.amp());
+}
+
+void Scope::drawTo(float px, float py) {
+    Frame f = signalAt(px, py);
     auto& s = strokes.back();
     if (!s.empty() && std::hypot(f.l - s.back().l, f.r - s.back().r) * st.divPerFS() < .01f) return;
     s.push_back(f);
@@ -544,6 +550,7 @@ bool Scope::down(float x, float y, int clicks, bool right) {
 
 bool Scope::move(float x, float y, float dy, bool fine) {
     const float dx = x - lastX_, ty = y - lastY_;
+    if (gameMode() && overTube(x) && !turning_ && (dx || ty)) gen.paddle = signalAt(x, y).r;
     lastX_ = x; lastY_ = y;
     if (placing_) caption.move(dx / float(tube_.w), ty / float(tube_.h));
     else if (turning_) {

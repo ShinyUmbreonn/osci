@@ -4,8 +4,8 @@
 
 static constexpr double Pi = M_PI, Tau = 2 * M_PI;
 
-const char* const Generator::Names[] = {"LISSAJOUS 3:2", "ROSE", "CUBE", "OSCI", "SPOT GRID", "DRAW"};
-const int Generator::Count = 6;
+const char* const Generator::Names[] = {"LISSAJOUS 3:2", "ROSE", "CUBE", "OSCI", "SPOT GRID", "DRAW", "PONG"};
+const int Generator::Count = 7;
 
 namespace {
 struct P { double x, y; };
@@ -68,6 +68,8 @@ P word(double t) {
 }
 }  // namespace
 
+static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, double length);
+
 void Generator::render(int which, double dt, std::vector<Frame>& out) {
     double want = dt * Rate + carry_;
     size_t n = size_t(want);
@@ -78,6 +80,22 @@ void Generator::render(int which, double dt, std::vector<Frame>& out) {
         for (Frame& f : out) {
             if (++at_ >= loop_.size()) at_ = 0;
             f = loop_.empty() ? Frame{0, 0, -1} : loop_[at_];
+        }
+        return;
+    }
+    if (which == Game) {
+        std::lock_guard g(lock_);
+        for (Frame& f : out) {
+            if (gameAt_ >= game_.size()) {
+                gameAt_ = 0;
+                if (--passes_ <= 0) {
+                    pong_.step(1 / 60.f, paddle);
+                    pong_.strokes(lines_);
+                    passes_ = pong_.pitch();
+                    game_ = trace(lines_, Rate / 60. / passes_);
+                }
+            }
+            f = game_[gameAt_++];
         }
         return;
     }
@@ -104,6 +122,13 @@ void Generator::render(int which, double dt, std::vector<Frame>& out) {
 }
 
 void Generator::setDrawing(const std::vector<std::vector<Frame>>& strokes) {
+    std::vector<Frame> loop = trace(strokes, Rate / 60.);
+    std::lock_guard g(lock_);
+    loop_.swap(loop);
+}
+
+// One pass over the strokes, about this many samples long.
+static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, double length) {
     constexpr int Glide = 12;  // samples
     constexpr double MinLen = .03;  // so a single dot still gets some beam time
     std::vector<double> len;
@@ -118,7 +143,7 @@ void Generator::setDrawing(const std::vector<std::vector<Frame>>& strokes) {
     // only stray light is the jump from stroke to stroke.
     std::vector<Frame> loop;
     std::vector<size_t> starts;
-    const double budget = std::max(Rate / 120., Rate / 60. - double(Glide * strokes.size()));
+    const double budget = std::max(length / 2, length - double(Glide * strokes.size()));
     double end = 0;
     for (size_t k = 0; k < strokes.size(); k++) {
         auto& s = strokes[k];
@@ -151,8 +176,7 @@ void Generator::setDrawing(const std::vector<std::vector<Frame>>& strokes) {
             smooth.push_back({p.l + (q.l - p.l) * e, p.r + (q.r - p.r) * e, 0});  // beam off
         }
     }
-    std::lock_guard g(lock_);
-    loop_.swap(smooth);
+    return smooth;
 }
 
 Frame inputFor(float x, float y, const AmpSettings& s) {

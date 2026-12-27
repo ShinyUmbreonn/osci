@@ -29,7 +29,7 @@ VSDK = base/source/baseiids base/source/fbuffer base/source/fdebug base/source/f
 	public.sdk/source/common/commoniids public.sdk/source/common/pluginview public.sdk/source/main/linuxmain \
 	public.sdk/source/main/moduleinit public.sdk/source/main/pluginfactory public.sdk/source/vst/vstbus public.sdk/source/vst/vstcomponentbase \
 	public.sdk/source/vst/vstinitiids public.sdk/source/vst/vstparameters public.sdk/source/vst/vstsinglecomponenteffect
-VOBJ = $(VSDK:%=build/vst/sdk/%.o) $(patsubst %,build/vst/%.o,tap crt panel platform recorder scope caption shape generator osci_vst window_x11)
+VOBJ = $(VSDK:%=build/vst/sdk/%.o) $(patsubst %,build/vst/%.o,tap crt panel platform recorder scope caption shape generator pong osci_vst window_x11)
 VFLAGS = -O3 -g -std=c++20 -fPIC -fvisibility=hidden -DRELEASE=1 -DNDEBUG -I$(VST3_SDK)
 
 vst3: build/osci.vst3/Contents/$(ARCH)-linux/osci.so
