@@ -85,6 +85,45 @@ void Panel::choose(const char* l, std::function<std::vector<std::string>()> list
     add(std::move(k));
     rowStart_ = items_.size();
 }
+void Panel::tabs(int* v, std::vector<std::string> o) {
+    endRow();
+    for (size_t i = 0; i < o.size(); i++) {
+        Item k{Tab, "", 0, cy_, 0, 24};
+        k.i = v; k.nth = int(i); k.options = {o[i]};
+        add(std::move(k));
+    }
+    endRow();
+}
+void Panel::value(const char* l, float* v, float def, std::function<std::string()> text, bool centred) {
+    knob(l, v, def, std::move(text), centred);
+    items_.back().small = true;
+    items_.back().h = 34;
+}
+int Panel::area(float h, std::function<void(const Touch&)> touch) {
+    Item k{Area, "", 0, cy_, 0, h};
+    k.touch = std::move(touch); k.nth = areas_;
+    add(std::move(k));
+    return areas_++;
+}
+std::vector<Panel::Place> Panel::areas() const {
+    std::vector<Place> a;
+    for (const Item& k : items_)
+        if (k.kind == Area && k.page == shown_) a.push_back({k.nth, int(k.x * s_), int(k.y * s_), int(k.w * s_), int(k.h * s_)});
+    return a;
+}
+bool Panel::popup(Place& p) const {
+    if (open_ < 0) return false;
+    const Item& k = items_[size_t(open_)];
+    const float y = asking() ? askTop() : k.y + k.h + 2, h = picking() ? PickH : asking() ? AskH : RowH * float(rowsShown());
+    p = {open_, int((M - 1) * s_), int((y - 1) * s_), int((W - 2 * M + 2) * s_) + 1, int((h + 2) * s_) + 1};
+    return true;
+}
+void Panel::touched(const Item& k, int what, float x, float y, float d, bool fine) const {
+    Touch t{};
+    t.what = decltype(t.what)(what);
+    t.x = (x / s_ - k.x) / k.w; t.y = 1 - (y / s_ - k.y) / k.h; t.d = d; t.fine = fine;
+    k.touch(t);
+}
 void Panel::endRow() {
     size_t n = items_.size() - rowStart_;
     if (n) {
@@ -317,7 +356,31 @@ void Panel::paint(const Item& k, bool hot) {
         }
         break;
     }
+    case Area: break;
+    case Tab: {
+        const bool on = *k.i == k.nth;
+        round(c, k.x + .5, k.y + .5, k.w - 1, k.h - 1, 3);
+        use(on ? Accent : hot ? KeyHot : Key);
+        cairo_fill(c);
+        use(on ? OnAccent : Ink);
+        text(c, cased(k.options[0]), cx, k.y + 16, 9.5, .5, true, k.w - 6);
+        break;
+    }
     case Knob: {
+        if (k.small) {
+            use(Ink);
+            text(c, cased(k.label), cx, k.y + 10, 9, .5, true, k.w);
+            round(c, k.x, k.y + 14, k.w, 19, 3);
+            use(hot ? Key : Well);
+            cairo_fill(c);
+            const double from = k.centred ? .5 : 0, in = k.w - 8;  // how far it is turned up
+            cairo_rectangle(c, k.x + 4 + in * std::min(from, double(*k.f)), k.y + 31, in * std::abs(*k.f - from), 1.2);
+            use(Accent, .55);
+            cairo_fill(c);
+            use(Accent);
+            text(c, cased(k.text()), cx, k.y + 26, 9.5, .5, false, k.w - 6);
+            break;
+        }
         const double y = k.y + 38, r = 17;
         use(Ink);
         text(c, cased(k.label), cx, k.y + 11, 9.5, .5, true, k.w);
@@ -781,6 +844,8 @@ bool Panel::press(float x, float y, int clicks) {
         break;
     }
     case Toggle: *k.b = !*k.b; break;
+    case Tab: *k.i = k.nth; break;
+    case Area: active_ = i; touched(k, clicks > 1 ? Touch::Twice : Touch::Press, x, y, 0, false); return true;
     case Button: pressed_ = i; k.fn(); break;
     case Menu: {
         names_ = k.list();
@@ -810,12 +875,16 @@ bool Panel::drag(float x, float y, float dy, bool fine) {
     if (grab_) return pickAt(x, y), true;
     if (active_ < 0) return false;
     Item& k = items_[size_t(active_)];
+    if (k.kind == Area) return touched(k, Touch::Drag, x, y, 0, fine), true;
     *k.f = std::clamp(*k.f - dy / s_ / (fine ? 1500.f : 220.f), 0.f, 1.f);
     if (!dirtyAll_) { paint(k, true); upload(k.y, k.h); }
     return true;
 }
 
-void Panel::release() { active_ = -1; grab_ = 0; }
+void Panel::release() {
+    if (active_ >= 0 && items_[size_t(active_)].kind == Area) touched(items_[size_t(active_)], Touch::Release, 0, 0, 0, false);
+    active_ = -1; grab_ = 0;
+}
 
 bool Panel::wheel(float x, float y, float dir, bool fine) {
     if (picking() || asking()) return false;
@@ -832,7 +901,8 @@ bool Panel::wheel(float x, float y, float dir, bool fine) {
     else if (k.kind == Select) {
         int n = int(k.options.size());
         *k.i = (*k.i + (dir > 0 ? n - 1 : 1)) % n;
-    } else return false;
+    } else if (k.kind == Area) return touched(k, Touch::Wheel, x, y, dir, fine), true;
+    else return false;
     dirtyAll_ = true;
     return true;
 }

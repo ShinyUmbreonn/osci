@@ -60,6 +60,7 @@ public:
     void init();            // needs a current GL context
     // more: adds to the second page. next: the page its arrow leads to.
     void addControls(std::function<void()> openFile, std::function<void()> more = {}, int next = -1);  // panel rows from DRAW down
+    std::function<void(int)> heading;     // adds to the top of the other pages
     bool keys = false;      // there is a keyboard for everything, not just the panel
     void layout(int w, int h);
     void draw(int fbo, bool exposed);

@@ -13,3 +13,15 @@ anyway, enough yapping, go enjoy osci you nerds
 <img width="1742" height="1438" alt="image" src="https://github.com/user-attachments/assets/1cef5c0e-8d11-4193-9468-d5c957c3af58" />
 
 yes theres a draw feature. its sick honestly
+
+theres also osci vst(i), in the `vsti` folder. its osci but as an instrument, and honestly its basically just a fancy panel for [vital](https://vital.audio). vital makes all the sound, osci draws it and gives you vital's knobs and graphs as little oscilloscopes
+
+so it NEEDS vital, it does nothing without it. and it has to be the clap version (`Vital.clap`, its in vital's linux download), the vst alone wont do. put it in `~/.clap` or `/usr/lib/clap`. also its not made by the vital people, dont bug them about it
+
+its linux only and theres no download for it yet, so you gotta build it. you need steinberg's [vst3sdk](https://github.com/steinbergmedia/vst3sdk) (clone it with `--recursive`), nlohmann-json, libepoxy, cairo, freetype, fontconfig and libx11, then
+
+```
+make -C vsti install VST3_SDK=/path/to/vst3sdk
+```
+
+and it ends up in `~/.vst3`

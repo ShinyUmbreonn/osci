@@ -411,6 +411,7 @@ void Scope::addControls(std::function<void()> openFile, std::function<void()> mo
     panel.endRow();
 
     panel.page(1);
+    if (heading) heading(1);
     panel.section("THEME", next, 0);
     panel.select("COLORS", &st.ui.mode, {"STOCK", "AUTO", "CUSTOM"}, [this] {
         static const char* n[] = {"slate and amber", "follows the beam and the filter", "click a color to change it"};
@@ -434,6 +435,7 @@ void Scope::addControls(std::function<void()> openFile, std::function<void()> mo
     if (more) more();
 
     panel.page(2);  // on view while the text behind the beam is being edited
+    if (heading) heading(2);
     panel.section("TEXT", -1, 0);
     Caption::Look& look = caption.look;
     panel.choose("FONT", fontNames, [&look] { return look.font.empty() ? std::string(kDefaultFont) : look.font; }, [&look](const std::string& n) { look.font = n == kDefaultFont ? "" : n; });

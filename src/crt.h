@@ -37,6 +37,8 @@ extern const float kFilterColors[][3];
 class Crt {
 public:
     static constexpr float HalfW = 5, HalfH = 4;  // graticule: 10 x 8 divisions
+    // Smaller tubes have fewer divisions, in any proportion.
+    float halfW = HalfW, halfH = HalfH;
     void init();
     void resize(int w, int h);
     void erase();      // clear phosphor and storage mesh

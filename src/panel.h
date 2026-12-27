@@ -31,6 +31,16 @@ public:
                 std::function<void(const std::string&)> pick);
     // For the knob just added, if its text() needs more than its own value: what it would say at 0..1.
     void says(std::function<std::string(float)> f) { items_.back().says = std::move(f); }
+    // One of a few, side by side.
+    void tabs(int* v, std::vector<std::string> options);
+    // A knob without the dial, for what is mostly turned elsewhere.
+    void value(const char* label, float* v, float def, std::function<std::string()> text, bool centred = false);
+    // Room for a picture that somebody else draws over the panel. Touches come as 0..1 from its bottom left.
+    struct Touch { enum { Press, Twice, Drag, Release, Wheel } what; float x, y, d; bool fine; };
+    int area(float h, std::function<void(const Touch&)> touch);
+    struct Place { int id, x, y, w, h; };  // panel pixels, from the top left
+    std::vector<Place> areas() const;      // on this page
+    bool popup(Place& p) const;            // what is open on top of everything
     void endRow();
     void show(int page) { if (page != shown_) go(page); }
     int shown() const { return shown_; }
@@ -43,6 +53,7 @@ public:
     enum Tone { Back, Well, Key, KeyHot, Rule, Ink, Dim, Title, Accent, OnAccent, KnobTop, KnobHot, KnobLow, Cap, Faint, Tones };
     const double* tone(Tone t) const { return tone_[t]; }
     void invalidate() { dirtyAll_ = true; }
+    int width() const { return w_; }
     void draw(int fbo, int x, int winH);
 
     // Coordinates in panel pixels. Return true when a setting changed.
@@ -78,7 +89,7 @@ public:
     void hover(float x, float y);
 
 private:
-    enum Kind { Section, Color, Knob, Select, Toggle, Button, Menu };
+    enum Kind { Section, Color, Knob, Select, Toggle, Button, Menu, Tab, Area };
     struct Role {
         const char* label;
         float* f;
@@ -106,7 +117,12 @@ private:
         std::function<void(float*)> get;
         std::function<void(const float*)> set;
         std::function<std::string(float)> says;
+        bool small = false;               // a value
+        int nth = 0;                      // of the tabs, of the areas
+        std::function<void(const Touch&)> touch;
     };
+    void touched(const Item& k, int what, float x, float y, float d, bool fine) const;
+    int areas_ = 0;
     int page_ = 0, shown_ = 0;            // being filled, on view
     double tone_[Tones][3];
     void use(Tone t, double a = 1);

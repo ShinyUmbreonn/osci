@@ -197,7 +197,7 @@ uniform sampler2D light, glow, caption;
 uniform float halo, scale, room, bright, print, cursor;
 uniform vec3 ink;
 uniform vec3 filt;
-uniform vec2 half_, size;
+uniform vec2 half_, grid, size;
 uniform float polar, curve, fit;
 // Faceplate: two spherical surfaces of curvature k through z = 0 and z = -THICK, eye at z = EYE.
 const float EYE = 18., THICK = .6, GLASS = 1.52;
@@ -209,7 +209,7 @@ float box(vec2 p, vec2 b, float r){ vec2 q = abs(p)-b+r; return length(max(q,0.)
 float ln(float d, float w, float px){ return clamp((w-abs(d))/px+.5, 0., 1.); }
 float graticule(vec2 p, float px){
   float w = .008, g = 0.;
-  if (abs(p.x) < 5.+w && abs(p.y) < 4.+w) {
+  if (abs(p.x) < grid.x+w && abs(p.y) < grid.y+w) {
     vec2 d = p-round(p);
     g = max(ln(d.x,w,px), ln(d.y,w,px))*.62;
     vec2 s = p-round(p*5.)/5.;                       // 0.2-div ticks on the centre axes
@@ -220,7 +220,7 @@ float graticule(vec2 p, float px){
   return g;
 }
 void main(){
-  const vec2 face = vec2(5.35, 4.28);                // glass is a bit larger than the scale
+  vec2 face = grid*1.07;               // glass is a bit larger than the scale
   vec2 p = (uv*2.-1.)*face;
   float px = 2.*face.y/size.y, thru = 1., shine = 0.;
   if (curve > 0.) {
@@ -237,7 +237,7 @@ void main(){
     vec2 pane = smoothstep(vec2(.02),vec2(.05),abs(w))*smoothstep(vec2(.34,.26),vec2(.28,.20),abs(w));
     shine = pane.x*pane.y*F*step(0.,r.z);
   }
-  float edge = box(p, face-.02, .42);
+  float edge = box(p, face-.02, .42*min(1., face.y/4.28));
   vec2 tuv = p/half_*.5+.5;
   vec4 L = texture(light, tuv);
   float bnd = step(0.,min(min(tuv.x,1.-tuv.x),min(tuv.y,1.-tuv.y)));
@@ -524,9 +524,9 @@ void Crt::step(const std::vector<Beam>& beam, float dt, const CrtSettings& s) {
         default:             // US 2,179,097: coincident fields, shorter tube, smaller spot; needs symmetric drive
             radial = .006f; sa = -.036f;
         }
-        glUniform2f(loc(pBeam_, "half_"), HalfW * 1.07f, HalfH * 1.07f);
+        glUniform2f(loc(pBeam_, "half_"), halfW * 1.07f, halfH * 1.07f);
         glUniform1f(loc(pBeam_, "s0"), s0);
-        glUniform1f(loc(pBeam_, "pixel"), .5f * 2 * HalfH * 1.07f / float(h_));
+        glUniform1f(loc(pBeam_, "pixel"), .5f * 2 * halfH * 1.07f / float(h_));
         glUniform1f(loc(pBeam_, "focusErr"), focusErr);
         glUniform1f(loc(pBeam_, "astigErr"), astigErr);
         glUniform1f(loc(pBeam_, "dt"), dt * cur / float(std::max<size_t>(1, beam.size())));
@@ -652,7 +652,7 @@ void Crt::draw(int fbo, int x, int y, int w, int h, const CrtSettings& s, bool e
         glUseProgram(pInk_);
         bindTex(0, caption);
         glUniform1i(loc(pInk_, "caption"), 0);
-        glUniform2f(loc(pInk_, "ratio"), HalfW * 1.07f / 5.35f, HalfH * 1.07f / 4.28f);  // to the faceplate, see kGlassFs
+        glUniform2f(loc(pInk_, "ratio"), 1, 1);  // to the faceplate, see kGlassFs
         glUniform1f(loc(pInk_, "lod"), std::max(0.f, std::log2(1280.f / float(h_))));
         glUniform3f(loc(pInk_, "ink"), ink[0] / s.bright, ink[1] / s.bright, ink[2] / s.bright);  // has its own knob
         glEnable(GL_BLEND);
@@ -682,7 +682,8 @@ void Crt::draw(int fbo, int x, int y, int w, int h, const CrtSettings& s, bool e
     if (caption) bindTex(2, caption);
     glUniform3fv(loc(pGlass_, "filt"), 1, kFilterColors[s.filter]);
     glUniform1f(loc(pGlass_, "polar"), s.filter == 4 ? .1f : 1.f);  // reflections cancelled
-    glUniform2f(loc(pGlass_, "half_"), HalfW * 1.07f, HalfH * 1.07f);
+    glUniform2f(loc(pGlass_, "half_"), halfW * 1.07f, halfH * 1.07f);
+    glUniform2f(loc(pGlass_, "grid"), halfW, halfH);
     glUniform2f(loc(pGlass_, "size"), float(w), float(h));
     glBindVertexArray(empty_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
