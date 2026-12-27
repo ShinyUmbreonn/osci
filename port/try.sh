@@ -62,3 +62,12 @@ if command -v ffprobe > /dev/null; then
   sound=$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$videos/quick.mp4" | tr -dc a-z)
   [ "$frames" = 60 ] && [ "$sound" = aac ] && echo "ok    quick render, after $i s" || { echo "FAIL  quick render: ${frames:-no} frames, sound ${sound:-none}"; exit 1; }
 fi
+# The browser view: the page, and a picture from it.
+"$osci" --fresh --web pc --pattern 1 --size 1000x660 --script "wait 60; quit" 2> web.log &
+pid=$!
+i=0
+while [ $i -lt 40 ] && ! curl -s --max-time 2 http://localhost:5103/ 2>/dev/null | grep -q "<title>osci"; do i=$((i + 1)); sleep 1; done
+curl -s --max-time 15 http://localhost:5103/live > live.bin 2>/dev/null || true
+kill -9 $pid 2>/dev/null || true
+cat web.log
+[ "$(head -c 7 live.bin | tail -c 3 | od -An -tx1 | tr -d ' \n')" = ffd8ff ] && echo "ok    shows in a browser" || { echo "FAIL  no picture for browsers ($(wc -c < live.bin) bytes)"; exit 1; }

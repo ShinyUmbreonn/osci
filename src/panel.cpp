@@ -606,7 +606,7 @@ void Panel::paintStatus() {
     use(Back);
     cairo_paint(c);
     use(Title);
-    text(c, "osci", M, 36, 28, 0, true);
+    text(c, name, M, 36, 28, 0, true);
     if (*suffix) {
         double x, y;
         cairo_get_current_point(c, &x, &y);  // right behind the name

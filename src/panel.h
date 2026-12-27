@@ -67,6 +67,7 @@ public:
     }
     // align: 0 left, .5 centre, 1 right; shrinks to fit maxW
     void text(cairo_t* c, std::string s, double x, double y, double size, double align, bool bold, double maxW = 1e9) const;
+    const char* name = "osci";
     const char* suffix = "";  // small print after the name
     bool close() { return open_ >= 0 && (open_ = -1, dirtyAll_ = true); }  // an open menu
     void hover(float x, float y);

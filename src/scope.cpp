@@ -411,7 +411,7 @@ void Scope::addControls(std::function<void()> openFile, std::function<void()> mo
     panel.endRow();
 
     panel.page(1);
-    panel.section("THEME", -1, 0);
+    panel.section("THEME", more ? 3 : -1, 0);
     panel.select("COLORS", &st.ui.mode, {"STOCK", "AUTO", "CUSTOM"}, [this] {
         static const char* n[] = {"slate and amber", "follows the beam and the filter", "click a color to change it"};
         return std::string(n[st.ui.mode]);

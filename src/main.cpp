@@ -2,6 +2,7 @@
 #include "render.h"
 #include "strip.h"
 #include "tracer.h"
+#include "web.h"
 #include "audio.h"
 #include "player.h"
 #include "scope.h"
@@ -35,6 +36,7 @@ static void usage() {
          "    --shot FILE.png             render offscreen for --seconds N (default 1), save, exit\n"
          "    --render                    turn the given files into videos in Videos/osci without playing them, exit\n"
          "    --copies N                  of the picture or model a song draws, up to 48\n"
+         "    --web pc|wifi               show the tube in a web browser, on this PC or on others in your home network, too\n"
          "    --size WxH                  window or shot size\n"
          "    --fps N                     frame rate used by --shot (default 120)\n\n"
          "  Tab panel   F fullscreen   Space hold   P photo   R record video   W wave / XY   V 3D (experimental)   E erase   K keep (storage screen)   G phosphor   T tube\n"
@@ -53,7 +55,7 @@ int main(int argc, char** argv) {
     bool hasCaption = false, renderOnly = false;
     std::vector<std::string> script;
     std::string windowShot;
-    int copies = 1;
+    int copies = 1, webAt = 0;
     size_t scriptAt = 0;
     double scriptDue = 0;
     std::vector<std::string> sets;
@@ -85,6 +87,11 @@ int main(int argc, char** argv) {
         else if (a == "--shot") shot = next();
         else if (a == "--render") renderOnly = true;
         else if (a == "--copies") copies = atoi(next().c_str());
+        else if (a == "--web") {
+            const std::string v = next();
+            webAt = v == "pc" ? Web::Here : v == "wifi" ? Web::Home : -1;
+            if (webAt < 0) { fprintf(stderr, "osci: --web wants pc or wifi\n"); return 2; }
+        }
         else if (a == "--script") {  // for tests: "wait 1; click 970 618; type hello; key Return; drag 1 2 3 4; shot a.png"
             std::istringstream s(next());
             for (std::string k; std::getline(s, k, ';');) if (size_t at = k.find_first_not_of(' '); at != std::string::npos) script.push_back(k.substr(at));
@@ -126,7 +133,7 @@ int main(int argc, char** argv) {
     }
     st.clamp();
 
-    SDL_SetAppMetadata("osci", "0.4.0", "osci");
+    SDL_SetAppMetadata("osci", "0.4.5", "osci");
     if (!shot.empty() || renderOnly) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
@@ -243,6 +250,16 @@ int main(int argc, char** argv) {
         if (songs.empty()) return;
         render.add(songs, st, scope.caption, player.morph);
         rendering = true;
+        panel.invalidate();
+    };
+
+    // --- the tube in a web browser
+    Web web;
+    auto openWeb = [&] {
+        if (webAt == Web::Off) webAt = Web::Here;
+        std::string error;
+        if (!web.open(Web::Reach(webAt), error)) webAt = Web::Off, scope.say(error);
+        else if (!SDL_OpenURL(web.address().c_str())) scope.say("open " + web.address());
         panel.invalidate();
     };
 
@@ -371,6 +388,14 @@ int main(int argc, char** argv) {
         panel.knob("PITCH", &pitchK, .5f, [&] { return fmt("%.0f Hz", scope.gen.wire.hertz()); }, true);
         panel.knob("SPIN", &spinK, .5f, [&] { return player.morph.spin == 0 ? std::string("STILL") : fmt("%+.2f/s", player.morph.spin); }, true);
         panel.knob("TILT", &tiltK, .5f, [&] { return fmt("%+.0f°", player.morph.tilt * 57.29578); }, true);
+        panel.endRow();
+        panel.page(3);
+        panel.section("WEB BROWSER", -1, 1);
+        panel.select("SHOW IT ON", &webAt, {"OFF", "THIS PC", "HOME WIFI"}, [&] {
+            const int n = web.watching();
+            return web.address().empty() ? std::string("watch osci in a browser") : web.address() + (n ? "   " + std::to_string(n) + " watching" : "");
+        });
+        panel.button("OPEN", openWeb);
         panel.endRow();
     });
     bool morphWas = morphing, traceWas = false, drawWas = false;
@@ -565,10 +590,18 @@ int main(int argc, char** argv) {
     SDL_Cursor* cross = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
     std::vector<std::string> dropped;
     double mouseMoved = -10;
-    double last = now(), fpsT = last;
+    double last = now(), fpsT = last, webDue = 0;
+    int webWas = Web::Off, watchedWas = 0, slow = 0, fast = 0;  // frames in a row that the screen held up, or didn't pace at all
+    bool unseen = false;
     int fpsN = 0;
     while (running) {
         SDL_Event e;
+        if (webAt != webWas) {
+            if (std::string error; !web.open(Web::Reach(webAt), error)) webAt = Web::Off, scope.say(error);
+            webWas = webAt;
+            panel.invalidate();
+        }
+        if (const int n = web.watching(); n != watchedWas) watchedWas = n, panel.invalidate();
         float den = SDL_GetWindowPixelDensity(win);
         while (scriptAt < script.size() && windowShot.empty() && now() >= scriptDue) {
             std::istringstream s(script[scriptAt++]);
@@ -605,6 +638,8 @@ int main(int argc, char** argv) {
             break;
         }
         while (SDL_PollEvent(&e)) {
+            if (unseen && (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_WINDOW_MOUSE_ENTER || e.type == SDL_EVENT_WINDOW_RESTORED))
+                unseen = false, SDL_GL_SetSwapInterval(renderWas ? 0 : 1);
             switch (e.type) {
             case SDL_EVENT_QUIT: running = false; break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN: {
@@ -747,7 +782,7 @@ int main(int argc, char** argv) {
             if (go) scope.gen.paddle = std::clamp(std::clamp(scope.gen.paddle.load(), -edge, edge) + float(go * dt) * 1.9f, -edge, edge);
         }
         if (renderWas && !render.active()) {  // done: what was playing goes on
-            renderWas = rendering = false;
+            renderWas = rendering = unseen = false;
             hold = heldBefore;
             SDL_GL_SetSwapInterval(1);
             panel.invalidate();
@@ -777,7 +812,24 @@ int main(int argc, char** argv) {
         stripOn = st.source == 3 && player.isOpen() && (st.panel || strip.held() || t - mouseMoved < 2);
         if (stripOn) strip.draw(panel, 0, scope.pw - scope.panelW, Strip::height(scope.ph), {!hold, player.position(), player.duration()});
         if (!windowShot.empty()) writePng(windowShot, w, h, 0), windowShot.clear();
+        web.frame(t, [&](int fbo) {
+            if (renderWas) render.draw(fbo, 0, 0, Web::W, Web::H);
+            else scope.crt.draw(fbo, 0, 0, Web::W, Web::H, st.crt(), false);
+        });
+        const double swap = now();
         SDL_GL_SwapWindow(win);
+        // Behind the browser or minimised, a window gets few turns or far too many. Who watches there wants a steady picture.
+        slow = now() - swap > .03 ? slow + 1 : 0;
+        fast = now() - t < .0015 ? fast + 1 : 0;
+        if (const bool alone = webAt != Web::Off && !renderWas && (unseen || slow >= 3 || fast >= 30); alone != unseen && !renderWas) {
+            unseen = alone;
+            slow = fast = 0;
+            SDL_GL_SetSwapInterval(unseen ? 0 : 1);
+        }
+        if (unseen && !renderWas) {
+            webDue = std::max(webDue + 1. / Web::Fps, now());
+            if (const double left = webDue - now(); left > 0) SDL_DelayPrecise(Uint64(left * 1e9));
+        }
 
         fpsN++;
         if (t - fpsT >= .5 || scope.message()) {
@@ -797,6 +849,7 @@ int main(int argc, char** argv) {
     if (!fresh) sync.save(st, true), scope.caption.sync();
     scope.stopRecording();
     render.cancel();
+    web.close();
     audio.close();
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(win);
