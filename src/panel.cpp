@@ -190,17 +190,17 @@ void Panel::colors(const double* back, const double* accent) {
     else {
         static const double black[3] = {0, 0, 0}, white[3] = {1, 1, 1};
         const bool dark = luminance(back) < .18;
-        const double *far = dark ? white : black, *near = dark ? black : white;
-        auto from = [&](Tone o, double toFar) { mix(back, far, toFar, t[o]); };
+        const double *away = dark ? white : black, *toward = dark ? black : white;
+        auto from = [&](Tone o, double amount) { mix(back, away, amount, t[o]); };
         // Moves a colour away from what it stands on until it can be read there.
         auto readable = [&](Tone o, const double* c, Tone on, double want) {
             for (double k = 0; k <= 1; k += .05) {
-                mix(c, far, k, t[o]);
+                mix(c, away, k, t[o]);
                 const double a = luminance(t[o]) + .05, b = luminance(t[on]) + .05;
                 if (std::max(a, b) / std::min(a, b) >= want) break;
             }
         };
-        mix(back, near, 0, t[Back]);
+        mix(back, toward, 0, t[Back]);
         mix(back, dark ? black : white, .5, t[Well]);
         if (luminance(back) < .002) from(Well, .07);  // no room to go darker
         from(Key, .11); from(KeyHot, .19); from(KnobTop, .22); from(KnobHot, .33);
