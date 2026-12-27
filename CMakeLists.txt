@@ -1,6 +1,6 @@
 # Windows and macOS builds (experimental). On Linux use the Makefile.
 cmake_minimum_required(VERSION 3.24)
-project(osci VERSION 0.2.0 LANGUAGES C CXX)
+project(osci VERSION 0.2.5 LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJCXX)
 elseif(WIN32)
@@ -44,7 +44,7 @@ else()
 endif()
 
 # --- application
-add_executable(osci src/main.cpp src/audio_ma.cpp src/capture.cpp src/player.cpp)
+add_executable(osci src/main.cpp src/strip.cpp src/audio_ma.cpp src/capture.cpp src/player.cpp)
 target_include_directories(osci PRIVATE ${MINIAUDIO_DIR})
 target_link_libraries(osci PRIVATE core SDL3::SDL3 SndFile::sndfile)
 if(WIN32)

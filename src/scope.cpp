@@ -53,7 +53,7 @@ static ConfigSync::Values valuesOf(Settings& s) {
     });
     return v;
 }
-static bool isLook(const std::string& k) { return k != "source" && k != "pattern" && k != "panel" && k != "sync"; }
+static bool isLook(const std::string& k) { return k != "source" && k != "pattern" && k != "panel" && k != "sync" && k != "volume"; }
 static ConfigSync::Values readValues() {
     ConfigSync::Values v;
     std::ifstream f(configFile());
@@ -500,8 +500,8 @@ void Scope::layout(int w, int h) {
         panel.resize(panelW, h);
     }
     int aw = w - panelW, pad = st.panel ? std::max(8, h / 45) : 0;
-    int tw = std::min(aw - 2 * pad, (h - 2 * pad) * 5 / 4), th = tw * 4 / 5;
-    tube_ = {(aw - tw) / 2, (h - th) / 2, tw, th};
+    int tw = std::min(aw - 2 * pad, (h - foot - 2 * pad) * 5 / 4), th = tw * 4 / 5;
+    tube_ = {(aw - tw) / 2, (h - foot - th) / 2, tw, th};
     crt.resize(tw, th);
     if (!drawMode()) drawing_ = false;
 }

@@ -26,6 +26,7 @@ void Player::reset() {
     eof_ = quit_ = paused_ = false;
     tap_ = {};
     level_ = 1;
+    gain_ = volume_;
 }
 
 bool Player::open(const std::string& path, const std::string& sink) {
@@ -116,10 +117,12 @@ void Player::fill(float* out, uint32_t n) {  // realtime thread: no locks, no al
     uint64_t p = std::max(p_.load(std::memory_order_relaxed), skip_.load(std::memory_order_acquire));
     uint64_t w = w_.load(std::memory_order_acquire);
     uint32_t got = uint32_t(std::min<uint64_t>(n, w - std::min(p, w)));
+    const float to = gen_ ? 1.f : volume_.load(std::memory_order_relaxed), most = 100.f / float(rate_);
     for (uint32_t i = 0; i < n; i++) {
+        gain_ = std::abs(to - gain_) <= most ? to : gain_ + (to > gain_ ? most : -most);
         Frame f = i < got ? ring_[(p + i) & (Cap - 1)] : Frame{0, 0};
-        out[2 * i] = std::clamp(level_ * f.l, -1.f, 1.f);
-        out[2 * i + 1] = std::clamp(level_ * f.r, -1.f, 1.f);
+        out[2 * i] = std::clamp(level_ * gain_ * f.l, -1.f, 1.f);
+        out[2 * i + 1] = std::clamp(level_ * gain_ * f.r, -1.f, 1.f);
     }
     p_.store(p + got, std::memory_order_release);
     block_.store(n, std::memory_order_relaxed);

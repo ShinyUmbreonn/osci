@@ -23,6 +23,7 @@ public:
     void close();
     void pause(bool p);
     void seek(double seconds);
+    void setVolume(float v) { volume_ = v * v; }  // files only, on the speakers; 0..1
 
     void read(double dt, std::vector<Frame>& out);
     bool isOpen() const { return file_ != nullptr; }
@@ -46,6 +47,8 @@ private:
     Generator* gen_ = nullptr;
     std::atomic<int> pattern_{0};
     float level_ = 1;  // speakers only; the beam always sees the full signal
+    std::atomic<float> volume_{1};
+    float gain_ = 1;   // follows it without clicks
     int channels_ = 0, rate_ = 0;
     int64_t frames_ = 0;
     bool paused_ = false;

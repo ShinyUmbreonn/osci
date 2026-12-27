@@ -62,6 +62,11 @@ public:
     void setFont(const std::string& name, int style) {  // from fontNames(); see Theme::style
         if (name != font_ || style != style_) font_ = name, style_ = style, dirtyAll_ = true;
     }
+    std::string look() const {            // differs whenever colours or font do
+        return font_ + char('0' + style_) + std::string(reinterpret_cast<const char*>(tone_), sizeof tone_);
+    }
+    // align: 0 left, .5 centre, 1 right; shrinks to fit maxW
+    void text(cairo_t* c, std::string s, double x, double y, double size, double align, bool bold, double maxW = 1e9) const;
     const char* suffix = "";  // small print after the name
     bool close() { return open_ >= 0 && (open_ = -1, dirtyAll_ = true); }  // an open menu
     void hover(float x, float y);
@@ -100,8 +105,6 @@ private:
     void use(Tone t, double a = 1);
     std::string font_ = "Nunito";
     int style_ = 0;
-    // align: 0 left, .5 centre, 1 right; shrinks to fit maxW
-    void text(cairo_t* c, std::string s, double x, double y, double size, double align, bool bold, double maxW = 1e9) const;
     // The colour picker, open while open_ is a Color.
     static constexpr float PickH = 196, SquareH = 128;
     float pick_[3]{};

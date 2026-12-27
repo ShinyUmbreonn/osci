@@ -50,7 +50,8 @@ struct Settings {
     bool ac = false, invX = false, invY = false, swap = false, burn = false, store = false, joins = false, panel = true, sync = true, d3 = false;
     float gain = .5f, posX = .5f, posY = .5f, bw = 1, intensity = .5f, bright = .5f, focus = .5f, astig = .5f, rot = .5f,
           persist = 0, halo = .4f, scale = .35f, room = .25f, bend = 0,
-          timeDiv = 5 / 11.f, depth = .5f, spin = .6f;
+          timeDiv = 5 / 11.f, depth = .5f, spin = .6f,
+          volume = 1;  // of sound files, on the speakers
 
     template <class F> void each(F&& f) {
         f("source", source); f("pattern", pattern); f("mode", mode); f("tube", tube); f("drive", drive);
@@ -58,14 +59,14 @@ struct Settings {
         f("burn", burn); f("store", store); f("joins", joins); f("panel", panel); f("sync", sync); f("gain", gain); f("posX", posX); f("posY", posY); f("bandwidth", bw);
         f("intensity", intensity); f("brightness", bright); f("focus", focus); f("astig", astig); f("rotation", rot); f("persist", persist);
         f("halo", halo); f("scale", scale); f("room", room); f("bend", bend);
-        f("time", timeDiv); f("3d", d3); f("depth", depth); f("spin", spin);
+        f("time", timeDiv); f("3d", d3); f("depth", depth); f("spin", spin); f("volume", volume);
         f("theme", ui.mode); f("letters", ui.letters); f("fontA", ui.font[0]); f("fontB", ui.font[1]); f("fontStyle", ui.style); f("backHue", ui.back[0]); f("backTint", ui.back[1]); f("backLight", ui.back[2]);
         f("accentHue", ui.accent[0]); f("accentTint", ui.accent[1]); f("accentLight", ui.accent[2]);
     }
     void clamp() {
         auto c = [](int& v, int n) { v = std::clamp(v, 0, n - 1); };
         c(source, 4); c(pattern, Generator::Count); c(mode, 4); c(tube, 3); c(drive, 2); c(phosphor, kPhosphorCount); c(filter, 5); c(ui.mode, 3); c(ui.letters, 4); c(ui.style, 5);
-        for (float* v : {&gain, &posX, &posY, &bw, &intensity, &bright, &focus, &astig, &rot, &persist, &halo, &scale, &room, &bend, &timeDiv, &depth, &spin,
+        for (float* v : {&gain, &posX, &posY, &bw, &intensity, &bright, &focus, &astig, &rot, &persist, &halo, &scale, &room, &bend, &timeDiv, &depth, &spin, &volume,
                          &ui.back[0], &ui.back[1], &ui.back[2], &ui.accent[0], &ui.accent[1], &ui.accent[2]})
             *v = std::isfinite(*v) ? std::clamp(*v, 0.f, 1.f) : .5f;
     }

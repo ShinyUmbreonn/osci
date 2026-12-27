@@ -1,12 +1,7 @@
 standalone and vst3 for linux, windows and mac. windows and mac are experimental, only the linux version is properly tested, so if something breaks dm `.shiny.umbreon.` on discord
 
-**new in 0.2**
-- pong, made out of nothing but the audio. press `7`, move with the mouse or arrow keys
-- text behind the beam, so your recordings can have the song name in them. any font, color, size and tilt, and it can glow like the beam
-- themes: click the arrow next to "input". auto follows the beam and filter colors, or pick your own. fonts too, nunito is built in
-- it stopped screaming at you (you can turn the screaming back on)
-- you can name your drawings, and knobs show how far theyre turned up
-- the vst3 can be resized from its bottom right corner, for hosts that dont let you (hi musescore)
+**new in 0.2.5**
+- playback strip for file users, invisible for playing now, mic, and test signal
 
 **linux** (x86_64, and aarch64 for arm)
 - standalone: download the `.AppImage`, make it executable (`chmod +x`) and run it. needs pipewire and a system from about 2023 or newer

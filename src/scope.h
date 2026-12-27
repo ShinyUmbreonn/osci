@@ -94,6 +94,7 @@ public:
     bool overTube(float x) const { return x < float(pw - panelW); }
 
     int pw = 0, ph = 0, panelW = 0;
+    int foot = 0;           // height to leave free under the tube; set it before layout()
 
 private:
     struct { int x, y, w, h; } tube_{};

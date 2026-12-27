@@ -1,4 +1,5 @@
 // osci - live XY oscilloscope
+#include "strip.h"
 #include "audio.h"
 #include "player.h"
 #include "scope.h"
@@ -32,7 +33,7 @@ static void usage() {
          "    --fps N                     frame rate used by --shot (default 120)\n\n"
          "  Tab panel   F fullscreen   Space hold   P photo   R record video   W wave / XY   V 3D (experimental)   E erase   K keep (storage screen)   G phosphor   T tube\n"
          "  S source    1-5 test patterns   7 pong   D draw on the screen   Z undo stroke   J show lines joining strokes   M hear test pattern   6 Tek 5103N look   A fit   X/Y invert   arrows gain, intensity (Shift: brightness)   0 reset   Ctrl+Q quit\n"
-         "  O open files   [ ] seek 5 s   N / B next, previous file   click the bar under the tube to seek\n"
+         "  O open files   [ ] seek 5 s   N / B next, previous file   buttons, seek bar and volume are under the tube\n"
          "  Plays FLAC, WAV, AIFF, OGG, Opus and MP3; files can also be dropped on the window.");
 }
 
@@ -115,7 +116,7 @@ int main(int argc, char** argv) {
     }
     st.clamp();
 
-    SDL_SetAppMetadata("osci", "0.2", "osci");
+    SDL_SetAppMetadata("osci", "0.2.5", "osci");
     if (!shot.empty()) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
@@ -217,6 +218,7 @@ int main(int argc, char** argv) {
         }
         if (st.source == 3) {
             player.pause(hold);
+            player.setVolume(st.volume);
             if (player.finished()) playTrack(track + 1);  // the list loops
         }
         bool file = st.source == 3 && player.isOpen();
@@ -262,11 +264,18 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    bool seeking = false, crosshair = false;
+    bool crosshair = false, stripOn = false;
+    Strip strip;
+    auto previous = [&] { player.position() > 3 ? player.seek(0) : (void)playTrack(track + files.size() - 1); };
+    strip.back = previous;
+    strip.next = [&] { playTrack(track + 1); };
+    strip.toggle = [&] { hold = !hold; };
+    strip.seek = [&](double u) { player.seek(player.duration() * u); };
+    strip.volume = &st.volume;
+    auto overStrip = [&](float x, float y) { return stripOn && scope.overTube(x) && y >= float(scope.ph - Strip::height(scope.ph)); };
+    auto stripY = [&](float y) { return y - float(scope.ph - Strip::height(scope.ph)); };
     SDL_Cursor* cross = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
     std::vector<std::string> dropped;
-    auto barH = [&] { return std::max(14, scope.ph / 45); };
-    auto seekTo = [&](float x) { player.seek(player.duration() * std::clamp(x / float(std::max(1, scope.pw - scope.panelW)), 0.f, 1.f)); };
     double mouseMoved = -10;
     double last = now(), fpsT = last;
     int fpsN = 0;
@@ -308,21 +317,22 @@ int main(int argc, char** argv) {
                 float x = e.button.x * den, y = e.button.y * den;
                 if (e.button.button == SDL_BUTTON_RIGHT) scope.down(x, y, 1, true);
                 if (e.button.button != SDL_BUTTON_LEFT) break;
-                if (scope.overTube(x) && st.source == 3 && player.isOpen() && y > float(scope.ph - barH())) {
-                    seeking = true;
-                    seekTo(x);
+                if (overStrip(x, y)) {
+                    strip.press(x, stripY(y));
                 } else if (!scope.down(x, y, e.button.clicks) && e.button.clicks == 2) toggleFull();
                 break;
             }
-            case SDL_EVENT_MOUSE_BUTTON_UP: seeking = false; scope.up(); break;
+            case SDL_EVENT_MOUSE_BUTTON_UP: strip.release(); scope.up(); break;
             case SDL_EVENT_MOUSE_MOTION:
                 mouseMoved = now();
-                if (seeking) seekTo(e.motion.x * den);
+                strip.hover(e.motion.x * den, stripOn ? stripY(e.motion.y * den) : -1);
+                if (strip.held()) strip.drag(e.motion.x * den);
                 else scope.move(e.motion.x * den, e.motion.y * den, e.motion.yrel * den, SDL_GetModState() & SDL_KMOD_SHIFT);
                 break;
             case SDL_EVENT_MOUSE_WHEEL: {
                 float d = e.wheel.y != 0 ? e.wheel.y : e.wheel.x;
-                scope.wheel(e.wheel.mouse_x * den, e.wheel.mouse_y * den, d, SDL_GetModState() & SDL_KMOD_SHIFT);
+                if (overStrip(e.wheel.mouse_x * den, e.wheel.mouse_y * den)) strip.wheel(d);
+                else scope.wheel(e.wheel.mouse_x * den, e.wheel.mouse_y * den, d, SDL_GetModState() & SDL_KMOD_SHIFT);
                 break;
             }
             case SDL_EVENT_DROP_FILE:
@@ -394,11 +404,11 @@ int main(int argc, char** argv) {
                 else if (st.source == 3 && k == SDLK_LEFTBRACKET) player.seek(player.position() - 5);
                 else if (st.source == 3 && k == SDLK_RIGHTBRACKET) player.seek(player.position() + 5);
                 else if (st.source == 3 && k == SDLK_N && !files.empty()) playTrack(track + 1);
-                else if (st.source == 3 && k == SDLK_B && !files.empty()) playTrack(track + files.size() - 1);
+                else if (st.source == 3 && k == SDLK_B && !files.empty()) previous();
                 else if (k == SDLK_X) st.invX = !st.invX;
                 else if (k == SDLK_Y) st.invY = !st.invY;
                 else if (k >= SDLK_1 && k < SDLK_1 + SDL_Keycode(Generator::Count)) { st.source = 2; st.pattern = int(k - SDLK_1); }
-                else if (k == SDLK_0) { int src = st.source, pat = st.pattern; bool p = st.panel; Theme ui = st.ui; st = {}; st.ui = ui; st.source = src; st.pattern = pat; st.panel = p; }
+                else if (k == SDLK_0) { int src = st.source, pat = st.pattern; bool p = st.panel; Theme ui = st.ui; const float volume = st.volume; st = {}; st.volume = volume; st.ui = ui; st.source = src; st.pattern = pat; st.panel = p; }
                 else break;
                 panel.invalidate();
                 break;
@@ -417,6 +427,8 @@ int main(int argc, char** argv) {
         if (!fresh) scope.caption.sync();
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);
+        const bool playing = st.source == 3 && player.isOpen();
+        scope.foot = playing && st.panel ? Strip::height(h) : 0;
         scope.layout(w, h);
         float mx, my;
         SDL_GetMouseState(&mx, &my);
@@ -434,19 +446,9 @@ int main(int argc, char** argv) {
         }
         simulate(dt);
         scope.draw(0, false);
-        // Position bar; with the panel hidden it only appears while the mouse moves.
-        if (st.source == 3 && player.isOpen() && (st.panel || t - mouseMoved < 2)) {
-            int bw = scope.pw - scope.panelW, bh = std::max(3, barH() / 4);
-            glEnable(GL_SCISSOR_TEST);
-            glScissor(0, 0, bw, bh);
-            glClearColor(.16f, .18f, .20f, 1);
-            glClear(GL_COLOR_BUFFER_BIT);
-            glScissor(0, 0, int(bw * player.position() / std::max(.001, player.duration())), bh);
-            const double* c = panel.tone(Panel::Accent);
-            glClearColor(float(c[0]), float(c[1]), float(c[2]), 1);
-            glClear(GL_COLOR_BUFFER_BIT);
-            glDisable(GL_SCISSOR_TEST);
-        }
+        // With the panel hidden the strip only appears while the mouse moves.
+        stripOn = st.source == 3 && player.isOpen() && (st.panel || strip.held() || t - mouseMoved < 2);
+        if (stripOn) strip.draw(panel, 0, scope.pw - scope.panelW, Strip::height(scope.ph), {!hold, player.position(), player.duration()});
         if (!windowShot.empty()) writePng(windowShot, w, h, 0), windowShot.clear();
         SDL_GL_SwapWindow(win);
 
@@ -455,11 +457,10 @@ int main(int argc, char** argv) {
             static double fps = 0;
             if (t - fpsT >= .5) { fps = fpsN / (t - fpsT); fpsN = 0; fpsT = t; }
             bool test = st.source == 2, file = st.source == 3, ok = test || (file ? player.isOpen() : audio.live());
-            auto clock = [](double s) { char c[32]; snprintf(c, sizeof c, "%d:%02d", int(s) / 60, int(s) % 60); return std::string(c); };
             std::string a = test ? panel.cased(!scope.drawMode() ? "TEST SIGNAL" : scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING") :
                             file ? (ok ? fs::path(files[track]).stem().string() : panel.cased("PRESS O OR DROP A FILE")) : !audio.error().empty() ? audio.error() : panel.cased(ok ? "LIVE" : "NO SIGNAL");
             std::string b = fmt("%.1f kHz", (test ? Generator::Rate : file ? player.rate() : audio.rate()) / 1e3) +
-                            (file && ok ? "   " + clock(player.position()) + " / " + clock(player.duration()) : "") + fmt("   %.0f fps", fps);
+                            fmt("   %.0f fps", fps);
             if (auto* msg = scope.message()) b = *msg;
             panel.setStatus(hold ? panel.cased(file ? "PAUSED" : "HOLD") : a, b, ok);
         }
