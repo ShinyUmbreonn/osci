@@ -126,7 +126,7 @@ void Wire::like(const Wire& o) {
     turn_ = carry_ = 0;
 }
 
-float Wire::hertz() const { return std::clamp(natural_ * std::exp2((pitch - .5f) * 4), 8.f, 400.f); }
+float Wire::hertz(float knob) const { return std::clamp(natural_ * std::exp2((knob - .5f) * 4), 8.f, 400.f); }
 
 Dot Wire::show(Dot d, float ca, float sa, float ct, float st) const {
     const float a = d.x * ca + d.z * sa, b = d.z * ca - d.x * sa;

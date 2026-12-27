@@ -16,7 +16,8 @@ public:
     void set(const std::vector<Edge>& model);
     void like(const Wire& other);         // same model and settings, from the start
     bool empty() const { return edges_.empty(); }
-    float hertz() const;                  // loops per second
+    float hertz() const { return hertz(pitch); }  // loops per second
+    float hertz(float knob) const;
     void turn(double to) { turn_ = to; }
     double turned() const { return turn_; }
     // Appends one loop at this rate.

@@ -58,8 +58,9 @@ public:
     int testSource = 2;     // the value of st.source that selects the generator
 
     void init();            // needs a current GL context
-    // more: adds to the second page.
-    void addControls(std::function<void()> openFile, std::function<void()> more = {});  // panel rows from DRAW down
+    // more: adds to the second page. next: the page its arrow leads to.
+    void addControls(std::function<void()> openFile, std::function<void()> more = {}, int next = -1);  // panel rows from DRAW down
+    bool keys = false;      // there is a keyboard for everything, not just the panel
     void layout(int w, int h);
     void draw(int fbo, bool exposed);
     // One frame of signal. Finishes a photo when its exposure ends.

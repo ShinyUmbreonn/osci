@@ -61,7 +61,7 @@ public:
     uint32 PLUGIN_API release() override { return 1; }
 };
 static Frame frame;
-enum Mouse { Press, Drag, Release };
+enum Mouse { Press, Drag, Release, Right };
 static std::string stateOf(IComponent* c) {
     MemoryStream m;
     c->getState(&m);
@@ -87,8 +87,14 @@ static void pump(double s) {
     }
 }
 static void mouse(Mouse m, int x, int y) {
-    static const UINT msg[] = {WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP};
+    static const UINT msg[] = {WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP, WM_RBUTTONDOWN};
     PostMessageW(GetWindow(win, GW_CHILD), msg[m], 0, MAKELPARAM(x, y));
+    if (m == Right) PostMessageW(GetWindow(win, GW_CHILD), WM_RBUTTONUP, 0, MAKELPARAM(x, y));
+}
+static bool keys(const char* s) {  // to whoever has the keyboard
+    const HWND h = GetFocus();
+    for (; *s; s++) PostMessageW(h, WM_CHAR, WPARAM(*s), 0);
+    return h == GetWindow(win, GW_CHILD);
 }
 static const char* kType = kPlatformTypeHWND;
 #elif defined(__linux__)
@@ -114,16 +120,37 @@ static void mouse(Mouse m, int x, int y) {
     XQueryTree(dpy, win, &root, &parent, &c, &n);
     if (!n) return;
     XEvent e{};  // button and motion events agree on these fields
-    e.xbutton.type = m == Press ? ButtonPress : m == Release ? ButtonRelease : MotionNotify;
+    e.xbutton.type = m == Press || m == Right ? ButtonPress : m == Release ? ButtonRelease : MotionNotify;
     e.xbutton.display = dpy;
     e.xbutton.window = c[0];
     e.xbutton.root = root;
     e.xbutton.time = 1000;
     e.xbutton.x = x; e.xbutton.y = y;
-    if (m != Drag) e.xbutton.button = 1;
+    if (m != Drag) e.xbutton.button = m == Right ? 3 : 1;
     XSendEvent(dpy, c[0], False, 0, &e);
+    if (m == Right) e.xbutton.type = ButtonRelease, XSendEvent(dpy, c[0], False, 0, &e);
     XFlush(dpy);
     XFree(c);
+}
+static bool keys(const char* s) {  // to whoever has the keyboard
+    ::Window f = 0, root, parent, *c = nullptr;
+    unsigned n = 0;
+    int to = 0;
+    XGetInputFocus(dpy, &f, &to);
+    XQueryTree(dpy, win, &root, &parent, &c, &n);
+    const bool ours = n && c[0] == f;
+    if (c) XFree(c);
+    for (; ours && *s; s++) {
+        XEvent e{};
+        e.xkey.type = KeyPress;
+        e.xkey.display = dpy;
+        e.xkey.window = f;
+        e.xkey.root = root;
+        e.xkey.keycode = XKeysymToKeycode(dpy, *s == '\r' ? 0xFF0D : KeySym(*s));
+        XSendEvent(dpy, f, False, 0, &e);
+    }
+    XFlush(dpy);
+    return ours;
 }
 static const char* kType = kPlatformTypeX11EmbedWindowID;
 #else
@@ -137,11 +164,21 @@ static void* open(int w, int h) {
 }
 static void pump(double s) { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; }
 static void mouse(Mouse m, int x, int y) {
-    static const NSEventType type[] = {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp};
+    static const NSEventType type[] = {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp, NSEventTypeRightMouseDown};
     NSView* v = win.contentView.subviews.firstObject;
     NSEvent* e = [NSEvent mouseEventWithType:type[m] location:[v convertPoint:NSMakePoint(x, y) toView:nil] modifierFlags:0 timestamp:0
                                 windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
-    m == Press ? [v mouseDown:e] : m == Drag ? [v mouseDragged:e] : [v mouseUp:e];
+    m == Press ? [v mouseDown:e] : m == Drag ? [v mouseDragged:e] : m == Right ? [v rightMouseDown:e] : [v mouseUp:e];
+}
+static bool keys(const char* s) {  // to whoever has the keyboard
+    NSResponder* r = win.firstResponder;
+    if (r != win.contentView.subviews.firstObject) return false;
+    for (; *s; s++) {
+        NSString* t = [NSString stringWithFormat:@"%c", *s];
+        [r keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:win.windowNumber
+                                     context:nil characters:t charactersIgnoringModifiers:t isARepeat:NO keyCode:0]];
+    }
+    return true;
 }
 static const char* kType = kPlatformTypeNSView;
 #endif
@@ -228,6 +265,14 @@ int main(int argc, char** argv) {
             changed = (stateOf(c).find("invX 1") != std::string::npos) != before;
         }
         check(changed, "draws, and a click arrives");
+        // GAIN, by typing. 0.1 or 0.5 of full scale per division.
+        mouse(Right, int(1100 - 300 * u + 46 * u), int(322 * u));
+        bool typed = false;
+        for (int i = 0; i < 120 && !typed; i++) pump(.25), typed = keys(round ? "0.5\r" : "0.1\r");
+        check(typed, "gets the keyboard");
+        const char* want = round ? "gain 0.37" : "gain 0.66";
+        for (int i = 0; i < 120 && stateOf(c).find(want) == std::string::npos; i++) pump(.25);
+        check(stateOf(c).find(want) != std::string::npos, "a right click takes a typed value");
         mouse(Press, 1096, 696);
         for (int d = 10; d <= 200; d += 10) { mouse(Drag, 1096 - d, 696 - d); pump(.02); }
         mouse(Release, 896, 496);
@@ -249,6 +294,36 @@ int main(int argc, char** argv) {
     quit = true;
     audio.join();
     check(blocks > 100 && bad == 0, "sound unchanged");
+    {   // drawing a triangle, and not
+        const std::string plain = stateOf(c);
+        const auto play = [&](const std::string& state, double& differs, double& peak) {
+            MemoryStream m(const_cast<char*>(state.data()), TSize(state.size()));
+            const bool ok = c->setState(&m) == kResultOk;
+            for (int i = 0; i < 100; i++) {
+                float il[512], ir[512], ol[512], outr[512], *in[] = {il, ir}, *out[] = {ol, outr};
+                for (int j = 0; j < 512; j++) il[j] = float(.6 * sin(6.2831853 * 300 * (i * 512 + j) / 48000)), ir[j] = float(.6 * sin(6.2831853 * 200 * (i * 512 + j) / 48000));
+                AudioBusBuffers a, o;
+                a.numChannels = o.numChannels = 2;
+                a.channelBuffers32 = in;
+                o.channelBuffers32 = out;
+                ProcessData d;
+                d.numSamples = 512;
+                d.symbolicSampleSize = kSample32;
+                d.processMode = kOffline;
+                d.numInputs = d.numOutputs = 1;
+                d.inputs = &a;
+                d.outputs = &o;
+                p->process(d);
+                if (i == 50) differs = peak = 0;
+                for (int j = 0; j < 512; j++) differs = std::max(differs, double(std::abs(il[j] - ol[j]))), peak = std::max(peak, double(std::abs(ol[j])));
+            }
+            return ok;
+        };
+        double differs = 0, peak = 0;
+        const std::string shape = "draws 1 1 0.3 0.5 0.5 0 0\nnone.png\n1\n4 -0.5 -0.5 0.5 -0.5 0 0.5 -0.5 -0.5\n";
+        check(play(plain + shape, differs, peak) && differs > .01 && peak > .3 && peak < .9 && stateOf(c).find("\nnone.png\n") != std::string::npos, "a sound that draws");
+        check(play(plain, differs, peak) && differs == 0, "and is left alone again");
+    }
     p->setProcessing(false);
     c->setActive(false);
     k->release();

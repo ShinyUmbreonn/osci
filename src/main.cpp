@@ -194,8 +194,7 @@ int main(int argc, char** argv) {
     std::string wireName;
     float morphK = .3f, spinK = .5f, tiltK = .5f, copyK = 0, pitchK = .5f;
     int see = 0;                          // how much of the picture being traced
-    static constexpr int kGrids[][2] = {{1, 1}, {2, 1}, {2, 2}, {3, 2}, {3, 3}, {4, 3}, {5, 4}, {6, 5}, {8, 6}};
-    auto grid = [&] { return kGrids[std::lround(copyK * float(std::size(kGrids) - 1))]; };
+    auto grid = [&] { return gridOf(copyK); };
     while (copyK < 1 && grid()[0] * grid()[1] < copies) copyK = std::min(1.f, copyK + 1 / float(std::size(kGrids) - 1));
     const int* gridWas = kGrids[0];
     std::future<std::string> saving;
@@ -339,7 +338,7 @@ int main(int argc, char** argv) {
     };
     auto toggleFull = [&] { SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); };
 
-    panel.keyboard = true;
+    panel.keyboard = panel.pastes = scope.keys = true;
     panel.section("INPUT", 1);
     panel.select("SOURCE", &st.source, {"PLAYING NOW", "MICROPHONE", "TEST SIGNAL", "FILE"});
     {
@@ -368,8 +367,8 @@ int main(int argc, char** argv) {
         panel.button("SAVE", saveSong);
         panel.endRow();
         panel.knob("MORPH", &morphK, .3f, [&] { return morphK <= 0 ? std::string("PICTURE") : morphK >= 1 ? std::string("SONG") : fmt("%.0f %%", morphK * 100); });
-        panel.knob("SPIN", &spinK, .5f, [&] { return player.morph.spin == 0 ? std::string("STILL") : fmt("%+.2f/s", player.morph.spin); }, true);
-        panel.knob("TILT", &tiltK, .5f, [&] { return fmt("%+.0f°", player.morph.tilt * 57.29578); }, true);
+        panel.knob("SPIN", &spinK, .5f, [&] { return spinOf(spinK) == 0 ? std::string("STILL") : fmt("%+.2f/s", spinOf(spinK)); }, true);
+        panel.knob("TILT", &tiltK, .5f, [&] { return fmt("%+.0f°", tiltOf(tiltK) * 57.29578); }, true);
         panel.knob("COPIES", &copyK, 0, [&] { return grid()[0] * grid()[1] == 1 ? std::string("ONE") : std::to_string(grid()[0]) + " x " + std::to_string(grid()[1]); });
         panel.section("TRACING");
         panel.select("TOOL", &tracer.tool, {"LINES", "CURVES"}, [&] {
@@ -385,9 +384,9 @@ int main(int argc, char** argv) {
         panel.toggle("SOLID", &solid);
         panel.button("SAVE", saveModel);
         panel.endRow();
-        panel.knob("PITCH", &pitchK, .5f, [&] { return fmt("%.0f Hz", scope.gen.wire.hertz()); }, true);
-        panel.knob("SPIN", &spinK, .5f, [&] { return player.morph.spin == 0 ? std::string("STILL") : fmt("%+.2f/s", player.morph.spin); }, true);
-        panel.knob("TILT", &tiltK, .5f, [&] { return fmt("%+.0f°", player.morph.tilt * 57.29578); }, true);
+        panel.knob("PITCH", &pitchK, .5f, [&] { return fmt("%.0f Hz", scope.gen.wire.hertz(pitchK)); }, true);
+        panel.knob("SPIN", &spinK, .5f, [&] { return spinOf(spinK) == 0 ? std::string("STILL") : fmt("%+.2f/s", spinOf(spinK)); }, true);
+        panel.knob("TILT", &tiltK, .5f, [&] { return fmt("%+.0f°", tiltOf(tiltK) * 57.29578); }, true);
         panel.endRow();
         panel.page(3);
         panel.section("WEB BROWSER", -1, 1);
@@ -397,15 +396,14 @@ int main(int argc, char** argv) {
         });
         panel.button("OPEN", openWeb);
         panel.endRow();
-    });
+    }, 3);
     bool morphWas = morphing, traceWas = false, drawWas = false;
     // Every frame, before the signal is made.
     auto figures = [&] {
         player.morph.amount = morphK;
         player.morph.solid = solid;
-        const float s = (spinK - .5f) * 2;
-        player.morph.spin = std::abs(s) < .03f ? 0 : s * std::abs(s);
-        player.morph.tilt = std::abs(tiltK - .5f) < .01f ? 0 : (tiltK - .5f) * 3.1415927f;
+        player.morph.spin = spinOf(spinK);
+        player.morph.tilt = tiltOf(tiltK);
         tracer.opacity = std::array{.4f, .7f, 1.f, 0.f}[size_t(see)];
         Wire& wire = scope.gen.wire;
         wire.pitch = pitchK; wire.spin = player.morph.spin.load(); wire.tilt = player.morph.tilt.load(); wire.solid = solid;
@@ -607,14 +605,14 @@ int main(int argc, char** argv) {
             std::istringstream s(script[scriptAt++]);
             std::string what, arg;
             s >> what >> std::ws;
-            if (what == "drag" || what == "click") {
+            if (what == "drag" || what == "click" || what == "right") {
                 float x0, y0, x1, y1;
                 s >> x0 >> y0;
                 if (!(s >> x1 >> y1)) x1 = x0, y1 = y0;
                 for (int i = -1; i <= 11; i++) {
                     const float u = float(std::clamp(i, 0, 10)) / 10, x = x0 + (x1 - x0) * u, y = y0 + (y1 - y0) * u;
                     SDL_zero(e);
-                    if (i < 0 || i > 10) e.type = i < 0 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, e.button.button = SDL_BUTTON_LEFT, e.button.clicks = 1, e.button.x = x, e.button.y = y;
+                    if (i < 0 || i > 10) e.type = i < 0 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, e.button.button = what == "right" ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT, e.button.clicks = 1, e.button.x = x, e.button.y = y;
                     else e.type = SDL_EVENT_MOUSE_MOTION, e.motion.x = x, e.motion.y = y;
                     SDL_PushEvent(&e);
                 }

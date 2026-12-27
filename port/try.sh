@@ -11,7 +11,7 @@ osci=$1 n=$2 videos=$3 music=$4
   ; click 790 143; drag 200 200 400 400; drag 400 200 200 400; click 820 167; type ねこ cat; shot shot-$n-name.png; key Return; wait 1
   ; click 930 167; shot shot-$n-load.png; click 800 190
   ; key 7; wait 1; drag 300 300 300 180; wait 1; shot shot-$n-pong.png
-  ; click 970 618; click 909 235; type Bad Apple; shot shot-$n-latin.png; quit" &
+  ; click 970 618; click 909 235; type Bad Apple; shot shot-$n-latin.png; key Return; right 739 257; type 0.1; shot shot-$n-value.png; key Return; quit" &
 pid=$!
 i=0
 while kill -0 $pid 2>/dev/null; do

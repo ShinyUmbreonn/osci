@@ -136,7 +136,7 @@ void Scope::init() {
 
 void Scope::say(std::string m) { message_ = std::move(m); messageUntil_ = seconds() + 4; }
 const std::string* Scope::message() {
-    static const std::string typing = panel.keyboard ? "type, drag, scroll to size. enter: done" : "type it in the app. drag, scroll to size";
+    static const std::string typing = keys ? "type, drag, scroll to size. enter: done" : "type it in the app. drag, scroll to size";
     if (caption.typing) return &typing;
     if (!message_.empty() && seconds() < messageUntil_) return &message_;
     if (!rec_.active()) return nullptr;
@@ -341,7 +341,7 @@ void Scope::fit() {
     st.posX = st.posY = .5f;
 }
 
-void Scope::addControls(std::function<void()> openFile, std::function<void()> more) {
+void Scope::addControls(std::function<void()> openFile, std::function<void()> more, int next) {
     panel.button("DRAW", [this] { startDraw(); });
     panel.button("UNDO", [this] { undo(); });
     panel.button("CLEAR", [this] { clearDrawing(); });
@@ -411,7 +411,7 @@ void Scope::addControls(std::function<void()> openFile, std::function<void()> mo
     panel.endRow();
 
     panel.page(1);
-    panel.section("THEME", more ? 3 : -1, 0);
+    panel.section("THEME", next, 0);
     panel.select("COLORS", &st.ui.mode, {"STOCK", "AUTO", "CUSTOM"}, [this] {
         static const char* n[] = {"slate and amber", "follows the beam and the filter", "click a color to change it"};
         return std::string(n[st.ui.mode]);
@@ -570,7 +570,7 @@ void Scope::step(const std::vector<Frame>& input, int rate, double dt) {
     bool exposing = crt.exposing();
     crt.caption = caption.texture();
     caption.ink(crt.ink, st.phosphor), crt.inkGlows = caption.look.glow;
-    if (gameMode() && !gameWas_) say(panel.keyboard ? "mouse or arrow keys, space pauses" : "move the mouse to play");
+    if (gameMode() && !gameWas_) say(keys ? "mouse or arrow keys, space pauses" : "move the mouse to play");
     gameWas_ = gameMode();
     AmpSettings a = st.amp();
     beam_.clear();
@@ -620,6 +620,7 @@ void Scope::drawTo(float px, float py) {
 bool Scope::down(float x, float y, int clicks, bool right) {
     lastX_ = x; lastY_ = y;
     if (caption.typing && overTube(x) && !panel.typing()) return right || (placing_ = true);
+    if (right && st.panel && !overTube(x)) return panel.pressRight(x - float(pw - panelW), y);
     if (right) return turning_ = overTube(x) && st.solid();
     if (st.panel && overTube(x) && panel.close()) return true;
     if (st.panel && !overTube(x)) {

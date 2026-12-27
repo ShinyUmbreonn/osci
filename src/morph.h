@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <deque>
 #include <future>
 #include <memory>
@@ -29,6 +31,12 @@ struct Edge {
 
 // All edges of an OBJ or STL model, scaled to a ball of radius 1.
 std::vector<Edge> loadModel(const std::string& path, std::string& error);
+
+// What the knobs stand for.
+inline constexpr int kGrids[][2] = {{1, 1}, {2, 1}, {2, 2}, {3, 2}, {3, 3}, {4, 3}, {5, 4}, {6, 5}, {8, 6}};
+inline const int* gridOf(float knob) { return kGrids[std::lround(knob * float(std::size(kGrids) - 1))]; }
+inline float spinOf(float knob) { const float s = (knob - .5f) * 2; return std::abs(s) < .03f ? 0 : s * std::abs(s); }
+inline float tiltOf(float knob) { return std::abs(knob - .5f) < .01f ? 0 : (knob - .5f) * 3.1415927f; }
 
 // Everything the beam may touch: points spread evenly over all the lines, in random order.
 struct Chain;

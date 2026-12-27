@@ -12,7 +12,8 @@
 @interface OsciEditorView2026 : NSView {
 @public
     std::function<void(WinEvent)> post;
-    std::atomic<bool> cross;
+    std::function<void(unsigned)> text;
+    std::atomic<bool> cross, typing;
 }
 @end
 
@@ -21,6 +22,12 @@
 - (BOOL)isOpaque { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent*)e { return YES; }
 - (void)drawRect:(NSRect)r {}
+- (BOOL)acceptsFirstResponder { return typing; }
+- (void)keyDown:(NSEvent*)e {
+    NSString* s = e.characters;
+    if (!typing || !text || (e.modifierFlags & NSEventModifierFlagCommand)) { [super keyDown:e]; return; }
+    for (NSUInteger i = 0; i < s.length; i++) text([s characterAtIndex:i]);
+}
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     for (NSTrackingArea* a in [self.trackingAreas copy]) [self removeTrackingArea:a];
@@ -58,6 +65,16 @@ class MacWindow : public HostWindow {
     NSOpenGLContext* ctx_ = nil;
     NSTimer* timer_ = nil;
     std::atomic<int> w_{1}, h_{1};
+    __weak NSResponder* had_ = nil;       // the keyboard, before
+    bool has_ = false;
+
+    void focus() {
+        if (view_->typing == has_) return;
+        has_ = view_->typing;
+        NSWindow* win = view_.window;
+        if (has_) had_ = win.firstResponder, [win makeFirstResponder:view_];
+        else if (win.firstResponder == view_) [win makeFirstResponder:had_];
+    }
 
     void measure() {
         NSWindow* win = view_.window;
@@ -76,13 +93,14 @@ public:
         if (!ctx_) return false;
         view_ = [[OsciEditorView2026 alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
         view_->post = [this](WinEvent e) { post(e); };
-        view_->cross = false;
+        view_->text = [this](unsigned c) { postText(c); };
+        view_->cross = view_->typing = false;
         view_.wantsBestResolutionOpenGLSurface = YES;
         [(__bridge NSView*)parent addSubview:view_];
         [ctx_ setView:view_];
         [ctx_ update];
         measure();
-        timer_ = [NSTimer timerWithTimeInterval:.015 repeats:YES block:^(NSTimer*) { if (tick) tick(); }];
+        timer_ = [NSTimer timerWithTimeInterval:.015 repeats:YES block:^(NSTimer*) { focus(); if (tick) tick(); }];
         [[NSRunLoop mainRunLoop] addTimer:timer_ forMode:NSRunLoopCommonModes];  // also while a mouse button is down
         return true;
     }
@@ -98,6 +116,7 @@ public:
         [timer_ invalidate];
         timer_ = nil;
         view_->post = nullptr;
+        view_->text = nullptr;
         [ctx_ clearDrawable];
         [view_ removeFromSuperview];
         view_ = nil;
@@ -121,6 +140,7 @@ public:
     void size(int& w, int& h) override { w = w_; h = h_; }
     void events(std::vector<WinEvent>& out) override { take(out); }
     void crosshair(bool on) override { view_->cross = on; }
+    void typing(bool on) override { view_->typing = on; }
 };
 
 std::unique_ptr<HostWindow> HostWindow::create() { return std::make_unique<MacWindow>(); }

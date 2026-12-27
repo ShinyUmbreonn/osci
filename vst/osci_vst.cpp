@@ -1,6 +1,7 @@
-// osci as a VST3 effect: passes the track through untouched and shows it on the same
-// scope as the application. The editor owns its window, GL context and drawing thread, so it
+// osci as a VST3 effect: passes the track through untouched (unless told to draw with it) and
+// shows it on the same scope as the application. The editor owns its window, GL context and drawing thread, so it
 // neither needs nor blocks the host's event loop.
+#include "draws.h"
 #include "scope.h"
 #include "window.h"
 
@@ -8,6 +9,7 @@
 #include "public.sdk/source/main/pluginfactory.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "pluginterfaces/base/ibstream.h"
+#include "pluginterfaces/base/keycodes.h"
 #include "pluginterfaces/gui/iplugview.h"
 
 #include <atomic>
@@ -35,14 +37,16 @@ struct Shared {
     std::string state;    // settings, then the drawing
     int version = 0;      // goes up when the host loads a state
     std::atomic<int> editorW{1100}, editorH{700};
+    Draws draws;
 };
 
-static std::string saveState(Scope& s, const Shared& shared) {
+static std::string saveState(Scope& s, Shared& shared) {
     std::ostringstream f;
     f.imbue(std::locale::classic());
     s.st.write(f);
     f << "editorW " << shared.editorW << "\neditorH " << shared.editorH << '\n';
     s.writeStrokes(f);
+    f << shared.draws.save();
     return f.str();
 }
 
@@ -130,6 +134,13 @@ public:
         return CPluginView::queryInterface(id, obj);
     }
 #endif
+    // Hosts that keep the keyboard to themselves pass it on here.
+    tresult PLUGIN_API onKeyDown(char16 key, int16 code, int16 modifiers) override {
+        if (!typing_ || !window_ || (modifiers & (kCommandKey | kControlKey))) return kResultFalse;
+        const unsigned c = code == KEY_RETURN || code == KEY_ENTER ? 13 : code == KEY_BACK ? 8 : code == KEY_ESCAPE ? 27 : code == KEY_SPACE ? 32 : code >= KEY_NUMPAD0 && code <= KEY_NUMPAD9 ? unsigned('0' + code - KEY_NUMPAD0) : key;
+        window_->postText(c);
+        return kResultTrue;
+    }
     tresult PLUGIN_API canResize() override { return kResultTrue; }
     tresult PLUGIN_API checkSizeConstraint(ViewRect* r) override {
         r->right = r->left + std::max<int>(MinW, r->getWidth());
@@ -142,6 +153,7 @@ private:
     std::atomic<bool> quit_{false};
     std::unique_ptr<HostWindow> window_;
     std::thread thread_;
+    std::atomic<bool> typing_{false};
     std::atomic<bool> grip_{false};             // the host can be asked for another size
     std::atomic<int> wantW_{0}, wantH_{0};      // the size being dragged to, in window pixels
 #ifdef __linux__
@@ -189,7 +201,9 @@ private:
                            std::vector<std::string>(Generator::Names, Generator::Names + Generator::Model));
         scope.panel.toggle("SYNC WITH APP", &scope.st.sync);
         scope.panel.endRow();
-        scope.addControls(nullptr);
+        scope.panel.keyboard = true;
+        DrawsView draws(shared_->draws, scope);
+        scope.addControls(nullptr, [&] { draws.controls(); });
 
         Tap tap;
         ConfigSync sync;
@@ -215,7 +229,7 @@ private:
             win.events(events);
             for (const WinEvent& e : events) {
                 const float dy = e.y - my;
-                if (e.kind != WinEvent::Wheel) mx = e.x, my = e.y;
+                if (e.kind != WinEvent::Wheel && e.kind != WinEvent::Text) mx = e.x, my = e.y;
                 if (e.kind == WinEvent::Down && grip_ && e.x > float(w - 9 * dot(h)) && e.y > float(h - 9 * dot(h))) {
                     resizing = true;
                     grabX = float(w) - e.x;
@@ -227,7 +241,9 @@ private:
                     if (e.kind == WinEvent::Up || e.kind == WinEvent::Move) wantW_ = std::max(1, int(e.x + grabX)), wantH_ = std::max(1, int(e.y + grabY));
                     continue;
                 }
+                if (draws.mouse(e)) continue;
                 switch (e.kind) {
+                case WinEvent::Text: scope.panel.key(e.text); break;
                 case WinEvent::Wheel: scope.wheel(e.x, e.y, e.d, e.fine); break;
                 case WinEvent::Right: scope.down(e.x, e.y, 1, true); break;
                 case WinEvent::Down:
@@ -240,27 +256,32 @@ private:
             win.startFrame();
             win.size(w, h);
             scope.layout(w, h);
-            if (bool c = scope.drawMode() && scope.overTube(mx); c != crosshair) crosshair = c, win.crosshair(c);
+            win.typing(typing_ = scope.panel.asking() || scope.panel.picking());
+            if (bool c = (scope.drawMode() || draws.crosshair()) && scope.overTube(mx); c != crosshair) crosshair = c, win.crosshair(c);
 
             double t = seconds(), dt = std::clamp(t - last, 1e-4, .1);
             last = t;
-            bool test = scope.st.source == scope.testSource;
-            int rate = test ? Generator::Rate : shared_->rate.load();
+            const bool test = scope.st.source == scope.testSource;
+            draws.frame(!test);
+            const bool drawn = draws.drawing();
+            const int rate = test ? Generator::Rate : drawn ? draws.rate() : shared_->rate.load();
             if (scope.hold) in.clear();
             else if (test) scope.gen.render(scope.st.pattern, dt, in);
+            else if (drawn) draws.read(dt, in);
             else tap.read(shared_->ring.data(), Shared::Cap, shared_->w.load(std::memory_order_acquire), shared_->block, rate, dt, in);
             scope.step(in, rate, dt);
             scope.draw(0, false);
+            draws.draw();
             if (grip_) drawGrip(w, dot(h), scope.panel.tone(Panel::Rule));
             win.swap();
 
             fpsN++;
             if (t - fpsT >= .5) {
-                bool ok = test || tap.live();
+                bool ok = test || (drawn ? draws.flowing() : tap.live());
                 auto* msg = scope.message();
                 std::string s = scope.hold ? "HOLD" : !test ? (ok ? "LIVE" : "NO SIGNAL") : !scope.drawMode() ? "TEST SIGNAL" :
                                 scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING";
-                scope.panel.setStatus(scope.panel.cased(s), msg ? *msg : fmt("%.1f kHz", rate / 1e3) + fmt("   %.0f fps", fpsN / (t - fpsT)), ok);
+                scope.panel.setStatus(scope.panel.cased(s), msg ? *msg : fmt("%.1f kHz", (test ? rate : shared_->rate.load()) / 1e3) + fmt("   %.0f fps", fpsN / (t - fpsT)), ok);
                 fpsT = t;
                 fpsN = 0;
             }
@@ -309,6 +330,7 @@ public:
     tresult PLUGIN_API canProcessSampleSize(int32 s) override { return s == kSample32 || s == kSample64 ? kResultTrue : kResultFalse; }
     tresult PLUGIN_API setupProcessing(ProcessSetup& s) override {
         shared_->rate = int(s.sampleRate + .5);
+        shared_->draws.start(shared_->rate);
         return SingleComponentEffect::setupProcessing(s);
     }
     tresult PLUGIN_API setProcessing(TBool) override { return kResultOk; }
@@ -336,6 +358,7 @@ public:
         int32 n = 0;
         while (text.size() < (64u << 20) && s->read(buf, sizeof buf, &n) == kResultOk && n > 0) text.append(buf, size_t(n));
         if (text.empty()) return kResultFalse;
+        shared_->draws.load(text);
         std::lock_guard g(shared_->lock);
         std::istringstream f(text);
         std::string k;
@@ -377,6 +400,7 @@ private:
             if (c < ni && in[c]) { if (out[c] != in[c]) memcpy(out[c], in[c], bytes); }
             else memset(out[c], 0, bytes);
         }
+        if (no > 0 && out[0] && (no < 2 || out[1]) && shared_->draws.run(out[0], out[no > 1 ? 1 : 0], size_t(d.numSamples), d.processMode == kOffline)) return d.outputs[0].silenceFlags = 0, kResultOk;
         d.outputs[0].silenceFlags = ni > 0 ? d.inputs[0].silenceFlags : (1ull << no) - 1;
         return kResultOk;
     }

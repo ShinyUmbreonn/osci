@@ -29,6 +29,8 @@ public:
     // A choice from a long list, by arrows or from the list itself, which stays open.
     void choose(const char* label, std::function<std::vector<std::string>()> list, std::function<std::string()> current,
                 std::function<void(const std::string&)> pick);
+    // For the knob just added, if its text() needs more than its own value: what it would say at 0..1.
+    void says(std::function<std::string(float)> f) { items_.back().says = std::move(f); }
     void endRow();
     void show(int page) { if (page != shown_) go(page); }
     int shown() const { return shown_; }
@@ -45,18 +47,21 @@ public:
 
     // Coordinates in panel pixels. Return true when a setting changed.
     bool press(float x, float y, int clicks);
+    bool pressRight(float x, float y);    // on a knob: asks for its value
     bool drag(float x, float y, float dy, bool fine);
     void release();
     bool wheel(float x, float y, float dir, bool fine);
     bool picking() const { return open_ >= 0 && items_[size_t(open_)].kind == Color; }
     // Asks for a line of text below the button being pressed; done() runs on Enter.
     void ask(const std::string& suggestion, std::function<void(const std::string&)> done);
-    bool asking() const { return open_ >= 0 && items_[size_t(open_)].kind == Button; }
+    bool asking() const { return open_ >= 0 && (items_[size_t(open_)].kind == Button || items_[size_t(open_)].kind == Knob); }
     bool typing() const { return open_ >= 0; }  // in a menu, letters find a name
     void type(const std::string& s);      // while typing()
     void enter();
     void backspace();
+    void key(const std::string& s);       // the same from one place: \r, \b and \x1b are the keys, the rest is text
     bool keyboard = false;                // whether anyone calls type()
+    bool pastes = false;
     const int* letters = nullptr;         // letter case: Theme::Title and so on
     std::string cased(const std::string&) const;
     void setFont(const std::string& name, int style) {  // from fontNames(); see Theme::style
@@ -100,6 +105,7 @@ private:
         int page = 0, next = -1, back = -1;
         std::function<void(float*)> get;
         std::function<void(const float*)> set;
+        std::function<std::string(float)> says;
     };
     int page_ = 0, shown_ = 0;            // being filled, on view
     double tone_[Tones][3];
@@ -114,6 +120,9 @@ private:
     int pressed_ = -1;
     static constexpr float AskH = 54;
     void paintAsk();
+    float askTop() const;
+    bool wrong_ = false;                  // what was typed can't be
+    std::string shows(Item& k, float x);
     bool fresh_ = true;                   // the next digit starts a new code
     int grab_ = 0;                        // 1: the square, 2: the hue strip
     void paintPicker();

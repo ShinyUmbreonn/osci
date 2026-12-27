@@ -3,6 +3,8 @@
 #include "pluginterfaces/gui/iplugview.h"
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
 #include <X11/cursorfont.h>
 #include <algorithm>
 #include <atomic>
@@ -35,6 +37,10 @@ class X11Window : public HostWindow {
     int nowW_ = 0, nowH_ = 0;
     Time clickT_ = 0;
     int clickX_ = 0, clickY_ = 0;
+    ::Window had_ = 0;                    // the keyboard, before
+    int hadTo_ = RevertToParent;
+    bool typing_ = false;
+    std::vector<WinEvent> text_;
 
 public:
     bool attach(void* parent, int w, int h) override {
@@ -70,7 +76,7 @@ public:
 
         XSetWindowAttributes a{};
         a.colormap = map_ = XCreateColormap(d, parent_, vi->visual, AllocNone);
-        a.event_mask = ButtonPressMask | ButtonReleaseMask | PointerMotionMask;
+        a.event_mask = ButtonPressMask | ButtonReleaseMask | PointerMotionMask | KeyPressMask;
         int w = w_, h = h_;
         win_ = XCreateWindow(d, parent_, 0, 0, unsigned(w), unsigned(h), 0, vi->depth, InputOutput, vi->visual,
                                    CWColormap | CWEventMask | CWBorderPixel, &a);
@@ -92,6 +98,7 @@ public:
     }
     void end() override {
         if (!d) return;
+        typing(false);
         glXMakeCurrent(d, None, nullptr);
         if (ctx_) glXDestroyContext(d, ctx_);
         if (cross_) XFreeCursor(d, cross_);
@@ -108,6 +115,21 @@ public:
         if (w != nowW_ || h != nowH_) nowW_ = w, nowH_ = h, XResizeWindow(d, win_, unsigned(w), unsigned(h));
     }
     void crosshair(bool on) override { on ? XDefineCursor(d, win_, cross_) : XUndefineCursor(d, win_); }
+
+    void typing(bool on) override {
+        if (on == typing_) return;
+        typing_ = on;
+        if (on) {
+            XGetInputFocus(d, &had_, &hadTo_);
+            XSetInputFocus(d, win_, RevertToParent, CurrentTime);
+        } else {
+            ::Window now = 0;
+            int to = 0;
+            XGetInputFocus(d, &now, &to);
+            if (now == win_ && had_) XSetInputFocus(d, had_, hadTo_, CurrentTime);  // unless somebody else took it
+        }
+        XFlush(d);
+    }
 
     void events(std::vector<WinEvent>& out) override {
         out.clear();
@@ -126,11 +148,19 @@ public:
                     clickX_ = b.x; clickY_ = b.y;
                 }
                 out.push_back(v);
+            } else if (e.type == KeyPress) {
+                char s[16];
+                KeySym k = 0;
+                const int n = XLookupString(&e.xkey, s, sizeof s, &k, nullptr);
+                if (k == XK_KP_Enter) postText(13);
+                else if (!(e.xkey.state & (ControlMask | Mod1Mask))) for (int i = 0; i < n; i++) postText(static_cast<unsigned char>(s[i]));
             } else if (e.type == ButtonRelease && (e.xbutton.button == 1 || e.xbutton.button == 3))
                 out.push_back({WinEvent::Up, float(e.xbutton.x), float(e.xbutton.y)});
             else if (e.type == MotionNotify)
                 out.push_back({WinEvent::Move, float(e.xmotion.x), float(e.xmotion.y), 0, (e.xmotion.state & ShiftMask) != 0});
         }
+        take(text_);
+        out.insert(out.end(), text_.begin(), text_.end());
     }
 };
 

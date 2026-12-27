@@ -15,7 +15,15 @@ class Win32Window : public HostWindow {
     HDC dc_ = nullptr;
     HGLRC ctx_ = nullptr;
     std::atomic<int> w_{1}, h_{1};
-    std::atomic<bool> cross_{false};
+    std::atomic<bool> cross_{false}, typing_{false};
+    HWND had_ = nullptr;                  // the keyboard, before
+    bool has_ = false;
+    void focus() {
+        if (typing_ == has_) return;
+        has_ = typing_;
+        if (has_) had_ = SetFocus(win_);
+        else if (GetFocus() == win_ && IsWindow(had_)) SetFocus(had_);
+    }
     LONG clickT_ = -10000;
     int clickX_ = 0, clickY_ = 0;
 
@@ -58,7 +66,9 @@ class Win32Window : public HostWindow {
             return 0;
         }
         case WM_SETCURSOR: SetCursor(LoadCursor(nullptr, me->cross_ ? IDC_CROSS : IDC_ARROW)); return TRUE;
-        case WM_TIMER: if (me->tick) me->tick(); return 0;
+        case WM_TIMER: me->focus(); if (me->tick) me->tick(); return 0;
+        case WM_GETDLGCODE: return me->has_ ? DLGC_WANTALLKEYS : 0;
+        case WM_CHAR: if (me->has_) me->postText(unsigned(wp)); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: ValidateRect(h, nullptr); return 0;
         }
@@ -124,6 +134,7 @@ public:
     void size(int& w, int& h) override { w = w_; h = h_; }
     void events(std::vector<WinEvent>& out) override { take(out); }
     void crosshair(bool on) override { cross_ = on; }
+    void typing(bool on) override { typing_ = on; }
 };
 
 std::unique_ptr<HostWindow> HostWindow::create() { return std::make_unique<Win32Window>(); }

@@ -6,6 +6,7 @@
 #include <cairo.h>
 #include <cmath>
 #include "font.h"
+#include "typed.h"
 #include "gl.h"
 
 static const char* kFs = R"(#version 410 core
@@ -493,7 +494,7 @@ void Panel::paintPicker() {
         use(Accent);
         cairo_fill(c);
         use(Dim);
-        text(c, "type or paste", W - M - 16, by + 15, 9.5, 1, false);
+        text(c, pastes ? "type or paste" : "type it", W - M - 16, by + 15, 9.5, 1, false);
     }
 }
 
@@ -518,10 +519,53 @@ void Panel::ask(const std::string& suggestion, std::function<void(const std::str
     line_ = suggestion;
     done_ = std::move(done);
     fresh_ = dirtyAll_ = true;
+    wrong_ = false;
+}
+
+// Knobs whose text comes straight from their value can be tried out.
+std::string Panel::shows(Item& k, float x) {
+    if (k.says) return k.says(x);
+    const float was = *k.f;
+    *k.f = x;
+    std::string s = k.text();
+    *k.f = was;
+    return s;
+}
+
+bool Panel::pressRight(float x, float y) {
+    if (!keyboard) return false;
+    if (open_ >= 0 && (!asking() || (y / s_ >= askTop() && y / s_ < askTop() + AskH))) return true;
+    const int i = at(x, y);
+    if (i < 0 || items_[size_t(i)].kind != Knob) return close();
+    pressed_ = i;
+    ask(cased(items_[size_t(i)].text()), {});
+    return true;
+}
+
+void Panel::key(const std::string& s) {
+    if (!typing()) return;
+    if (s == "\r") enter();
+    else if (s == "\b") backspace();
+    else if (s == "\x1b") close();
+    else type(s);
+}
+
+float Panel::askTop() const {
+    const Item& k = items_[size_t(open_)];
+    const float below = k.y + k.h + 2;
+    return below + AskH < H ? below : k.y - AskH - 2;
 }
 
 void Panel::enter() {
     const bool ask = asking();
+    if (ask && items_[size_t(open_)].kind == Knob) {
+        Item& k = items_[size_t(open_)];
+        float to = *k.f;
+        if (!fresh_ && !line_.empty() && !findTyped([&](float x) { return shows(k, x); }, line_, *k.f, k.def, to)) { wrong_ = dirtyAll_ = true; return; }
+        *k.f = to;
+        close();
+        return;
+    }
     if (!ask && !picking() && row_ >= 0 && row_ < int(names_.size())) items_[size_t(open_)].pick(names_[size_t(row_)]);
     close();
     if (ask) done_(line_);
@@ -530,7 +574,7 @@ void Panel::enter() {
 void Panel::paintAsk() {
     cairo_t* c = cr_;
     const Item& k = items_[size_t(open_)];
-    const double y = k.y + k.h + 2, w = W - 2 * M, x = M + 8, in = w - 16;
+    const double y = askTop(), w = W - 2 * M, x = M + 8, in = w - 16;
     round(c, M, y, w, AskH, 4);
     use(Well);
     cairo_fill_preserve(c);
@@ -547,14 +591,15 @@ void Panel::paintAsk() {
     cairo_rectangle(c, fresh_ ? x + 5.5 : cx + 1.5, y + 13, 1.2, 12);
     use(Accent);
     cairo_fill(c);
-    use(Dim);
-    text(c, "type a name   enter: save   esc: cancel", W / 2, y + 45, 9.5, .5, false, in);
+    use(wrong_ ? Accent : Dim);
+    if (k.kind == Knob) text(c, cased((wrong_ ? "it goes from " : "from ") + shows(items_[size_t(open_)], 0) + " to " + shows(items_[size_t(open_)], 1)) + (wrong_ ? "" : "   enter: set"), W / 2, y + 45, 9.5, .5, wrong_, in);
+    else text(c, "type a name   enter: save   esc: cancel", W / 2, y + 45, 9.5, .5, false, in);
 }
 
 void Panel::type(const std::string& s) {
     if (asking()) {
         if (fresh_) line_.clear();
-        fresh_ = false;
+        fresh_ = wrong_ = false;
         for (char ch : s) if (line_.size() < 200 && (static_cast<unsigned char>(ch) >= 0x20 && ch != 0x7F)) line_ += ch;
         dirtyAll_ = true;
     }
@@ -594,7 +639,7 @@ void Panel::backspace() {
         if (!line_.empty()) line_.pop_back();
     } else if (!picking()) line_.clear();
     else if (!hex_.empty()) hex_.pop_back();
-    fresh_ = false;
+    fresh_ = wrong_ = false;
     dirtyAll_ = true;
 }
 
@@ -704,8 +749,7 @@ bool Panel::press(float x, float y, int clicks) {
         return true;
     }
     if (asking()) {
-        const Item& k = items_[size_t(open_)];
-        const float v = y / s_ - (k.y + k.h + 2);
+        const float v = y / s_ - askTop();
         if (v < 0 || v >= AskH) open_ = -1, dirtyAll_ = true;
         return true;
     }
