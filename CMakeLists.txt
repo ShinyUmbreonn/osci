@@ -1,6 +1,6 @@
 # Windows and macOS builds (experimental). On Linux use the Makefile.
 cmake_minimum_required(VERSION 3.24)
-project(osci VERSION 0.2.5 LANGUAGES C CXX)
+project(osci VERSION 0.2.6 LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJCXX)
 elseif(WIN32)

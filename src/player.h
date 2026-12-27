@@ -26,6 +26,7 @@ public:
     void setVolume(float v) { volume_ = v * v; }  // files only, on the speakers; 0..1
 
     void read(double dt, std::vector<Frame>& out);
+    bool silent() const { return out_.silent(); }
     bool isOpen() const { return file_ != nullptr; }
     bool finished() const;
     int rate() const { return rate_; }

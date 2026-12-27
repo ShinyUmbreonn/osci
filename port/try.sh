@@ -26,9 +26,14 @@ if command -v ffprobe > /dev/null; then
   f=$(find "$videos" -name 'osci-*.mp4' | head -1)
   [ -n "$f" ] && ffprobe -v error -show_entries stream=codec_name,width,height,duration -of csv=p=0 "$f" && echo "ok    records" || { echo "FAIL  no video"; exit 1; }
 else echo "      no ffmpeg here, recording not tried"; fi
-# The playback strip. Without a sound device files can't play, so only look at the picture.
-"$osci" --fresh --size 1000x660 --script "wait 4; click 380 645; wait 1; shot shot-$n-strip.png; quit" "$(find "$music" -name '*cat.wav' | head -1)" &
+# The playback strip. There may be no sound device; only Windows plays files without one.
+"$osci" --fresh --size 1000x660 --script "wait 4; click 380 645; wait 1; shot shot-$n-strip.png; quit" "$(find "$music" -name '*cat.wav' | head -1)" 2> strip.log &
 pid=$!
 i=0
 while kill -0 $pid 2>/dev/null && [ $i -lt 90 ]; do i=$((i + 1)); sleep 1; done
 kill -9 $pid 2>/dev/null && echo "      the strip's picture took too long" || true
+cat strip.log
+if [ "$n" = windows ]; then
+  grep -q "cannot open" strip.log && { echo "FAIL  files don't play"; exit 1; }
+  [ -e shot-$n-strip.png ] && echo "ok    plays files" || { echo "FAIL  no picture of the strip"; exit 1; }
+fi

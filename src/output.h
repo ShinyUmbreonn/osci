@@ -11,7 +11,9 @@ public:
     bool start(int rate, const std::string& sink, Fill fill, void* user);
     void stop();
     void pause(bool p);
+    bool silent() const { return silent_; }  // started, but there are no speakers
     struct Impl;
 private:
     Impl* d_;
+    bool silent_ = false;
 };

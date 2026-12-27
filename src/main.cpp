@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
     }
     st.clamp();
 
-    SDL_SetAppMetadata("osci", "0.2.5", "osci");
+    SDL_SetAppMetadata("osci", "0.2.6", "osci");
     if (!shot.empty()) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
@@ -151,6 +151,7 @@ int main(int argc, char** argv) {
             if (player.open(files[track], target)) {
                 st.source = 3;
                 hold = false;
+                if (player.silent()) scope.say("no speakers found, playing silently");
                 panel.invalidate();
                 return true;
             }
@@ -458,7 +459,7 @@ int main(int argc, char** argv) {
             if (t - fpsT >= .5) { fps = fpsN / (t - fpsT); fpsN = 0; fpsT = t; }
             bool test = st.source == 2, file = st.source == 3, ok = test || (file ? player.isOpen() : audio.live());
             std::string a = test ? panel.cased(!scope.drawMode() ? "TEST SIGNAL" : scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING") :
-                            file ? (ok ? fs::path(files[track]).stem().string() : panel.cased("PRESS O OR DROP A FILE")) : !audio.error().empty() ? audio.error() : panel.cased(ok ? "LIVE" : "NO SIGNAL");
+                            file ? (ok ? fs::path(files[track]).stem().string() : panel.cased("PRESS O OR DROP A FILE")) : !audio.error().empty() ? panel.cased(audio.error()) : panel.cased(ok ? "LIVE" : "NO SIGNAL");
             std::string b = fmt("%.1f kHz", (test ? Generator::Rate : file ? player.rate() : audio.rate()) / 1e3) +
                             fmt("   %.0f fps", fps);
             if (auto* msg = scope.message()) b = *msg;

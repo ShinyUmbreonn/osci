@@ -13,6 +13,16 @@
 #include <algorithm>
 #include <cctype>
 
+#ifdef _WIN32
+// Stands in for speakers where there are none: keeps time, makes no sound.
+static ma_context* nowhere() {
+    static ma_context c;
+    static const ma_backend none = ma_backend_null;
+    static const bool ok = ma_context_init(&none, 1, nullptr, &c) == MA_SUCCESS;
+    return ok ? &c : nullptr;
+}
+#endif
+
 // One context for the program's lifetime.
 static ma_context* context() {
     static ma_context c;
@@ -79,12 +89,12 @@ bool Audio::open(Source s, const std::string& target) {
     if (ma_device_init(context(), &c, device) != MA_SUCCESS) {
         delete device;
         device = nullptr;
-        error_ = s == Mic ? "NO MICROPHONE" : "CAN'T LISTEN IN";
+        error_ = s == Mic ? "NO MICROPHONE" : "NO SOUND DEVICE";
         return false;
     }
     rate_ = int(device->sampleRate);
     tap_.r = w_.load();
-    if (ma_device_start(device) != MA_SUCCESS) { close(); error_ = "CAN'T LISTEN IN"; return false; }
+    if (ma_device_start(device) != MA_SUCCESS) { close(); error_ = "NO SOUND DEVICE"; return false; }
     return true;
 }
 
@@ -102,7 +112,10 @@ void Output::stop() {
 }
 bool Output::start(int rate, const std::string& sink, Fill fill, void* user) {
     stop();
+    silent_ = false;
+#ifndef _WIN32
     if (!context()) return false;
+#endif
     d_->fill = fill;
     d_->user = user;
     ma_device_config c = ma_device_config_init(ma_device_type_playback);
@@ -116,10 +129,19 @@ bool Output::start(int rate, const std::string& sink, Fill fill, void* user) {
         auto* o = static_cast<Impl*>(d->pUserData);
         o->fill(o->user, static_cast<float*>(out), n);
     };
-    if (ma_device_init(context(), &c, &d_->device) != MA_SUCCESS) return false;
-    d_->on = true;
-    if (ma_device_start(&d_->device) != MA_SUCCESS) { stop(); return false; }
-    return true;
+    auto open = [&](ma_context* on) {
+        if (!on || ma_device_init(on, &c, &d_->device) != MA_SUCCESS) return false;
+        d_->on = true;
+        if (ma_device_start(&d_->device) != MA_SUCCESS) { stop(); return false; }
+        return true;
+    };
+    if (open(context())) return true;
+#ifdef _WIN32
+    c.playback.pDeviceID = nullptr;
+    return silent_ = open(nowhere());
+#else
+    return false;
+#endif
 }
 void Output::pause(bool p) {
     if (!d_->on) return;

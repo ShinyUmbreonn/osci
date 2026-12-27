@@ -1,7 +1,7 @@
 standalone and vst3 for linux, windows and mac. windows and mac are experimental, only the linux version is properly tested, so if something breaks dm `.shiny.umbreon.` on discord
 
-**new in 0.2.5**
-- playback strip for file users, invisible for playing now, mic, and test signal
+**new in 0.2.6**
+- sorry windows
 
 **linux** (x86_64, and aarch64 for arm)
 - standalone: download the `.AppImage`, make it executable (`chmod +x`) and run it. needs pipewire and a system from about 2023 or newer
