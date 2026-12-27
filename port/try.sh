@@ -1,0 +1,25 @@
+#!/bin/sh
+# Uses the application like a person would, in a real window: try.sh OSCI NAME VIDEOS MUSIC
+# Leaves pictures named shot-NAME-*.png. Fails if a drawing or, with ffmpeg, a video is missing.
+set -e
+osci=$1 n=$2 videos=$3 music=$4
+"$osci" --source test --pattern 1 --size 1000x660 --script "wait 3
+  ; click 970 618; type バッドアップル Bad Apple; key Return; shot shot-$n-text.png
+  ; key r; wait 4; key r; wait 6; shot shot-$n-rec.png
+  ; click 982 54; click 980 73; click 900 107; type 402010; shot shot-$n-theme.png; key Return; click 982 54
+  ; click 790 143; drag 200 200 400 400; drag 400 200 200 400; click 820 167; type ねこ cat; shot shot-$n-name.png; key Return; wait 1
+  ; click 930 167; shot shot-$n-load.png; click 800 190
+  ; key 7; wait 1; drag 300 300 300 180; wait 1; shot shot-$n-pong.png; quit" &
+pid=$!
+i=0
+while kill -0 $pid 2>/dev/null; do
+  i=$((i + 1)); [ $i -gt 120 ] && { kill -9 $pid; echo "FAIL  it hangs"; exit 1; }
+  sleep 1
+done
+wait $pid && echo "ok    ends by itself" || { echo "FAIL  ended badly"; exit 1; }
+ls -la "$music" "$videos" || true
+[ -n "$(find "$music" -name '*cat.wav' -size +1000k)" ] && echo "ok    saves a named drawing" || { echo "FAIL  no drawing"; exit 1; }
+if command -v ffprobe > /dev/null; then
+  f=$(find "$videos" -name 'osci-*.mp4' | head -1)
+  [ -n "$f" ] && ffprobe -v error -show_entries stream=codec_name,width,height,duration -of csv=p=0 "$f" && echo "ok    records" || { echo "FAIL  no video"; exit 1; }
+else echo "      no ffmpeg here, recording not tried"; fi

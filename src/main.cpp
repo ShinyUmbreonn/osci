@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -42,6 +43,10 @@ int main(int argc, char** argv) {
     bool& hold = scope.hold;
     std::string target, shot, setErr, caption;
     bool hasCaption = false;
+    std::vector<std::string> script;
+    std::string windowShot;
+    size_t scriptAt = 0;
+    double scriptDue = 0;
     std::vector<std::string> sets;
     std::vector<std::string> files;
     double startAt = 0;
@@ -69,6 +74,10 @@ int main(int argc, char** argv) {
         else if (a == "--5103n") tek = true;
         else if (a == "--fullscreen") full = true;
         else if (a == "--shot") shot = next();
+        else if (a == "--script") {  // for tests: "wait 1; click 970 618; type hello; key Return; drag 1 2 3 4; shot a.png"
+            std::istringstream s(next());
+            for (std::string k; std::getline(s, k, ';');) if (size_t at = k.find_first_not_of(' '); at != std::string::npos) script.push_back(k.substr(at));
+        }
         else if (a == "--seconds") shotSeconds = atof(next().c_str());
         else if (a == "--fps") shotFps = std::clamp(atof(next().c_str()), 10.0, 1000.0);
         else if (a == "--size") {
@@ -106,7 +115,7 @@ int main(int argc, char** argv) {
     }
     st.clamp();
 
-    SDL_SetAppMetadata("osci", "0.1", "osci");
+    SDL_SetAppMetadata("osci", "0.2", "osci");
     if (!shot.empty()) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
@@ -264,6 +273,34 @@ int main(int argc, char** argv) {
     while (running) {
         SDL_Event e;
         float den = SDL_GetWindowPixelDensity(win);
+        while (scriptAt < script.size() && windowShot.empty() && now() >= scriptDue) {
+            std::istringstream s(script[scriptAt++]);
+            std::string what, arg;
+            s >> what >> std::ws;
+            if (what == "drag" || what == "click") {
+                float x0, y0, x1, y1;
+                s >> x0 >> y0;
+                if (!(s >> x1 >> y1)) x1 = x0, y1 = y0;
+                for (int i = -1; i <= 11; i++) {
+                    const float u = float(std::clamp(i, 0, 10)) / 10, x = x0 + (x1 - x0) * u, y = y0 + (y1 - y0) * u;
+                    SDL_zero(e);
+                    if (i < 0 || i > 10) e.type = i < 0 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, e.button.button = SDL_BUTTON_LEFT, e.button.clicks = 1, e.button.x = x, e.button.y = y;
+                    else e.type = SDL_EVENT_MOUSE_MOTION, e.motion.x = x, e.motion.y = y;
+                    SDL_PushEvent(&e);
+                }
+                arg = "0.3";
+            } else std::getline(s, arg);
+            SDL_zero(e);
+            if (what == "key") e.type = SDL_EVENT_KEY_DOWN, e.key.key = SDL_GetKeyFromName(arg.c_str()), SDL_PushEvent(&e);
+            else if (what == "type") {
+                static std::string text;
+                text = arg;
+                e.type = SDL_EVENT_TEXT_INPUT, e.text.text = text.c_str(), SDL_PushEvent(&e);
+            } else if (what == "shot") windowShot = arg;
+            else if (what == "quit") running = false;
+            scriptDue = now() + (what == "wait" || what == "click" || what == "drag" ? atof(arg.c_str()) : .3);
+            break;
+        }
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
             case SDL_EVENT_QUIT: running = false; break;
@@ -410,6 +447,7 @@ int main(int argc, char** argv) {
             glClear(GL_COLOR_BUFFER_BIT);
             glDisable(GL_SCISSOR_TEST);
         }
+        if (!windowShot.empty()) writePng(windowShot, w, h, 0), windowShot.clear();
         SDL_GL_SwapWindow(win);
 
         fpsN++;

@@ -79,11 +79,13 @@ jobs:
           cp mesa/x64/*.dll . && cp mesa/x64/*.dll osci/
           export GALLIUM_DRIVER=llvmpipe
           ./osci/osci.exe --fresh --pattern 1 --size 1000x660 --shot shot-windows.png
-          ls -la shot-windows.png
+          choco install ffmpeg -y --no-progress > /dev/null && export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          gh api "repos/$GITHUB_REPOSITORY/contents/port/try.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > try.sh
+          sh try.sh ./osci/osci.exe windows "$(cygpath "$USERPROFILE")/Videos/osci" "$(cygpath "$USERPROFILE")/Music/osci"
           ./host_test.exe 'osci\osci.vst3\Contents\x86_64-win\osci.vst3'
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: shot-windows, path: shot-windows.png }
+        with: { name: shot-windows, path: "shot-windows*.png" }
 
   macos:
     runs-on: macos-15-intel   # the Apple silicon ones are often all taken
@@ -130,11 +132,12 @@ jobs:
       - name: try it
         run: |
           out/osci/osci.app/Contents/MacOS/osci --fresh --pattern 1 --size 1000x660 --shot shot-macos.png
+          sh port/try.sh out/osci/osci.app/Contents/MacOS/osci macos "$HOME/Movies/osci" "$HOME/Music/osci"
           t=build/$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)/host_test
           $t "$PWD/out/osci/osci.vst3" || { lldb -b -o run -k "thread backtrace all" -k quit -- $t "$PWD/out/osci/osci.vst3"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: shot-macos, path: shot-macos.png }
+        with: { name: shot-macos, path: "shot-macos*.png" }
 
   macos-try-arm:   # Apple silicon machines are often all taken, so nothing waits for this
     needs: macos
@@ -145,14 +148,18 @@ jobs:
         with: { name: osci-macos }
       - uses: actions/download-artifact@v4
         with: { name: mac-test }
-      - run: |
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
           uname -m
           ditto -x -k osci-macos.zip . && chmod +x host_test_arm64
           osci/osci.app/Contents/MacOS/osci --fresh --pattern 1 --size 1000x660 --shot shot-macos-arm64.png
+          command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > /dev/null
+          gh api "repos/$GITHUB_REPOSITORY/contents/port/try.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > try.sh
+          sh try.sh osci/osci.app/Contents/MacOS/osci macos-arm64 "$HOME/Movies/osci" "$HOME/Music/osci"
           ./host_test_arm64 "$PWD/osci/osci.vst3"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: shot-macos-arm64, path: shot-macos-arm64.png }
+        with: { name: shot-macos-arm64, path: "shot-macos-arm64*.png" }
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -165,4 +172,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { pattern: osci-*, merge-multiple: true }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "$GITHUB_REF_NAME" osci-*.zip osci-*.AppImage --prerelease --title "osci ${GITHUB_REF_NAME#v} (experimental)" --notes-file port/release-notes.md
+        run: |   # a tag that already has a release, such as v0.x, gets the new version's files
+          title="osci $(jq -r .version vcpkg.json | sed 's/\.0$//') (experimental)"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" osci-*.zip osci-*.AppImage --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file port/release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" osci-*.zip osci-*.AppImage --prerelease --title "$title" --notes-file port/release-notes.md
+          fi

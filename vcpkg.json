@@ -1,6 +1,6 @@
 {
   "name": "osci",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "dependencies": [
     { "name": "sdl3", "default-features": false },
     { "name": "cairo", "default-features": false },

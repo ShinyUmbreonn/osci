@@ -101,13 +101,23 @@ void Caption::sync() {
     set(std::string(std::istreambuf_iterator<char>(f), {}));
 }
 
-// cairo's simple text calls draw boxes for letters the font lacks, so ask for a font that
-// has them all. The systems' own font code substitutes elsewhere.
-std::string fontFor([[maybe_unused]] const std::string& s) {
-#if defined(_WIN32)
-    return "Segoe UI";
-#elif defined(__APPLE__)
-    return "Helvetica Neue";
+// cairo's simple text calls draw boxes for letters the font lacks, so pick one that has them.
+std::string fontFor(const std::string& s) {
+#if defined(_WIN32) || defined(__APPLE__)
+    bool han = false, kana = false, hangul = false;
+    for (size_t i = 0; i + 2 < s.size(); i++) {
+        auto b = [&](size_t k) { return unsigned(static_cast<unsigned char>(s[i + k])); };
+        if ((b(0) & 0xF0) != 0xE0) continue;
+        const unsigned c = (b(0) & 15) << 12 | (b(1) & 63) << 6 | (b(2) & 63);
+        kana |= (c >= 0x3000 && c < 0x3100) || (c >= 0xFF00 && c < 0xFFF0);
+        han |= c >= 0x3400 && c < 0xA000;
+        hangul |= c >= 0xAC00 && c < 0xD7B0;
+    }
+#ifdef _WIN32
+    return hangul ? "Malgun Gothic" : kana ? "Yu Gothic UI" : han ? "Microsoft YaHei" : "Segoe UI";
+#else
+    return hangul ? "Apple SD Gothic Neo" : kana ? "Hiragino Sans" : han ? "PingFang SC" : "Helvetica Neue";
+#endif
 #else
     std::string name = "Noto Sans";
     FcPattern* p = FcPatternCreate();
