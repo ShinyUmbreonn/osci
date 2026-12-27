@@ -17,9 +17,10 @@ public:
     void page(int n);         // what follows goes on this page
     // A colour as hex code, with a picker. get and set use hue, saturation and value.
     void color(const char* label, std::function<void(float*)> get, std::function<void(const float*)> set);
-    void knob(const char* label, float* v, float def, std::function<std::string()> text);
+    // centred: the middle is zero.
+    void knob(const char* label, float* v, float def, std::function<std::string()> text, bool centred = false);
     // A second job for the last knob, while when() holds.
-    void alt(const char* label, float* v, float def, std::function<std::string()> text, std::function<bool()> when);
+    void alt(const char* label, float* v, float def, std::function<std::string()> text, std::function<bool()> when, bool centred = false);
     void select(const char* label, int* v, std::vector<std::string> options, std::function<std::string()> note = {});
     void toggle(const char* label, bool* v);
     void button(const char* label, std::function<void()> fn);
@@ -65,6 +66,7 @@ private:
         float def;
         std::function<std::string()> text;
         std::function<bool()> when;
+        bool centred;
     };
     struct Item {
         Kind kind;
@@ -80,6 +82,7 @@ private:
         std::vector<Role> roles;  // knobs only: [0] is the everyday one
         std::function<std::vector<std::string>()> list;
         std::function<void(const std::string&)> pick;
+        bool centred = false;
         int page = 0, to = -1;
         std::function<void(float*)> get;
         std::function<void(const float*)> set;

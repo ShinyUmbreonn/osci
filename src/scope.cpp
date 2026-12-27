@@ -358,24 +358,24 @@ void Scope::addControls(std::function<void()> openFile) {
     panel.toggle("3D", &st.d3);
     panel.endRow();
     panel.knob("GAIN", &st.gain, .5f, [this] { return fmt("%.2g FS/div", 1 / st.divPerFS()); });
-    panel.knob("X POS", &st.posX, .5f, [this] { return fmt("%+.1f div", (st.posX - .5) * 10); });
+    panel.knob("X POS", &st.posX, .5f, [this] { return fmt("%+.1f div", (st.posX - .5) * 10); }, true);
     panel.alt("DEPTH", &st.depth, .5f, [this] { return fmt("%.0f %%", st.depth * 100); }, [this] { return st.solid(); });
     panel.alt("TIME", &st.timeDiv, 5 / 11.f, [this] {
         float s = st.secPerDiv();
         return s < .99e-3f ? fmt("%.0f µs/div", s * 1e6) : fmt("%.0f ms/div", s * 1e3);
     }, [this] { return st.timeMode(); });
-    panel.knob("Y POS", &st.posY, .5f, [this] { return fmt("%+.1f div", (st.posY - .5) * 8); });
+    panel.knob("Y POS", &st.posY, .5f, [this] { return fmt("%+.1f div", (st.posY - .5) * 8); }, true);
     panel.alt("SPIN", &st.spin, .5f, [this] { return std::abs(st.spin - .5f) < .02f ? std::string("STILL") : fmt("%+.0f %%", (st.spin - .5) * 200); },
-              [this] { return st.solid(); });
+              [this] { return st.solid(); }, true);
     panel.knob("BANDWIDTH", &st.bw, 1, [this] {
         return st.bw >= .995f ? std::string("FULL") : fmt(st.bandwidth() < 1e4f ? "%.1f kHz" : "%.0f kHz", st.bandwidth() / 1e3);
     });
     panel.section("BEAM");
     panel.knob("INTENSITY", &st.intensity, .5f, [this] { return fmt("%.0f %%", st.intensity * 100); });
     panel.knob("BRIGHT", &st.bright, .5f, [this] { return fmt("x%.2g", st.brightness()); });
-    panel.knob("FOCUS", &st.focus, .5f, [this] { return fmt("%+.0f", (st.focus - .5) * 200); });
-    panel.knob("ASTIG", &st.astig, .5f, [this] { return fmt("%+.0f", (st.astig - .5) * 200); });
-    panel.knob("TRACE ROT", &st.rot, .5f, [this] { return fmt("%+.1f°", (st.rot - .5) * 10); });
+    panel.knob("FOCUS", &st.focus, .5f, [this] { return fmt("%+.0f", (st.focus - .5) * 200); }, true);
+    panel.knob("ASTIG", &st.astig, .5f, [this] { return fmt("%+.0f", (st.astig - .5) * 200); }, true);
+    panel.knob("TRACE ROT", &st.rot, .5f, [this] { return fmt("%+.1f°", (st.rot - .5) * 10); }, true);
     panel.section("DEFLECTION");
     panel.select("TUBE", &st.tube, {kTubeNames[0], kTubeNames[1], kTubeNames[2]}, [this] {
         static const char* n[] = {"two plate pairs, uncorrected", "US 2,834,902   astigmatism corrected",

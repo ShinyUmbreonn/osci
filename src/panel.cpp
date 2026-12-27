@@ -40,15 +40,15 @@ void Panel::section(const char* t, int to) {
     cy_ += 21;
     rowStart_ = items_.size();
 }
-void Panel::knob(const char* l, float* v, float def, std::function<std::string()> text) {
+void Panel::knob(const char* l, float* v, float def, std::function<std::string()> text, bool centred) {
     Item k{Knob, l, 0, cy_, 0, 80};
-    k.f = v; k.def = def; k.text = std::move(text);
+    k.f = v; k.def = def; k.text = std::move(text); k.centred = centred;
     add(std::move(k));
 }
-void Panel::alt(const char* l, float* v, float def, std::function<std::string()> text, std::function<bool()> when) {
+void Panel::alt(const char* l, float* v, float def, std::function<std::string()> text, std::function<bool()> when, bool centred) {
     Item& k = items_.back();
-    if (k.roles.empty()) k.roles.push_back({k.label, k.f, k.def, k.text, {}});
-    k.roles.push_back({l, v, def, std::move(text), std::move(when)});
+    if (k.roles.empty()) k.roles.push_back({k.label, k.f, k.def, k.text, {}, k.centred});
+    k.roles.push_back({l, v, def, std::move(text), std::move(when), centred});
 }
 void Panel::menu(const char* l, std::function<std::vector<std::string>()> list, std::function<void(const std::string&)> pick) {
     Item k{Menu, l, 0, cy_, 0, 24};
@@ -295,6 +295,14 @@ void Panel::paint(const Item& k, bool hot) {
         use(Cap);
         cairo_fill(c);
         double a = M_PI * (.75 + 1.5 * *k.f);
+        const double from = M_PI * (k.centred ? 1.5 : .75);  // how far it is turned up
+        if (std::abs(a - from) > .01) {
+            cairo_arc(c, cx, y, r - 2, std::min(a, from), std::max(a, from));
+            cairo_set_line_cap(c, CAIRO_LINE_CAP_BUTT);
+            cairo_set_line_width(c, 4);
+            use(Accent);
+            cairo_stroke(c);
+        }
         cairo_set_line_cap(c, CAIRO_LINE_CAP_ROUND);
         cairo_set_line_width(c, 2.4);
         use(Title);
@@ -588,7 +596,7 @@ void Panel::draw(int fbo, int x, int winH) {
         cairo_paint(cr_);
         for (Item& k : items_)
             for (size_t r = 0; r < k.roles.size(); r++)
-                if (!r || k.roles[r].when()) k.label = k.roles[r].label, k.f = k.roles[r].f, k.def = k.roles[r].def, k.text = k.roles[r].text;
+                if (!r || k.roles[r].when()) k.label = k.roles[r].label, k.f = k.roles[r].f, k.def = k.roles[r].def, k.text = k.roles[r].text, k.centred = k.roles[r].centred;
         for (size_t i = 0; i < items_.size(); i++) if (items_[i].page == shown_) paint(items_[i], int(i) == hot_);
         paintStatus();
         if (picking()) paintPicker();
