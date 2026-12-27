@@ -1,7 +1,13 @@
 standalone and vst3 for linux, windows and mac. windows and mac are experimental, only the linux version is properly tested, so if something breaks dm `.shiny.umbreon.` on discord
 
-**new in 0.3**
-- songs can draw pictures and 3d models (and still sound like the song)
+**new in 0.4**
+- quick render: drop in a song, get a video
+- copies: fill the screen with your picture or 3d model
+- linking: one osci can copy what another is playing
+- just the model: your 3d model as a sound
+- glb models
+- pausing keeps the lines clean
+- fixed songs that draw being way too loud or harsh
 
 **linux** (x86_64, and aarch64 for arm)
 - standalone: download the `.AppImage`, make it executable (`chmod +x`) and run it. needs pipewire and a system from about 2023 or newer

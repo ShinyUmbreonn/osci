@@ -4,6 +4,7 @@
 #include "audio.h"
 #include "output.h"
 #include "generator.h"
+#include "link.h"
 #include "morph.h"
 #include <atomic>
 #include <string>
@@ -22,6 +23,7 @@ public:
     // Plays the generator's patterns. It belongs to the player's thread until close().
     bool openTest(Generator& gen, int pattern, const std::string& sink);
     void setPattern(int p) { pattern_ = p; }
+    int pattern() const { return pattern_; }
     bool testing() const { return gen_ != nullptr; }
     void close();
     void pause(bool p);
@@ -30,11 +32,13 @@ public:
 
     void read(double dt, std::vector<Frame>& out);
     Morph morph;
+    std::string title;                    // what other copies of osci call it
     bool silent() const { return out_.silent(); }
     bool isOpen() const { return file_ != nullptr; }
     bool finished() const;
     int rate() const { return rate_; }
     int beamRate() const { return rate_ * over_; }
+    double lead() const { return rate_ ? double(w_ - std::min<uint64_t>(p_, w_)) / rate_ : 0; }  // seconds made but not yet played
     double position() const;  // seconds
     double duration() const { return rate_ ? double(frames_) / rate_ : 0; }
     const std::string& error() const { return error_; }
@@ -63,6 +67,7 @@ private:
     bool paused_ = false;
     std::thread decoder_;
     Output out_;
+    Link link_;
     bool playing_ = false;
     void fill(float* stereo, uint32_t frames);
     std::string error_;

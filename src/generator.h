@@ -3,6 +3,7 @@
 #pragma once
 #include "audio.h"
 #include "pong.h"
+#include "wire.h"
 #include <atomic>
 #include <mutex>
 #include <vector>
@@ -12,14 +13,21 @@ struct Beam { float x, y, age, current; };  // divisions, seconds before frame e
 class Generator {
 public:
     static constexpr int Rate = 192000;
+    // The beam's rate. A model has details worth more than the usual one.
+    static int rate(int which) { return which == Model ? 4 * Rate : Rate; }
     static const char* const Names[];
     static const int Count;
     static constexpr int Draw = 5;  // the pattern that traces setDrawing()'s strokes
     static constexpr int Game = 6;  // Pong
+    static constexpr int Model = 7; // traces setModel()'s edges; the plug-in has no way to open one
     std::atomic<float> paddle{0};    // yours, in signal units
     void render(int which, double dt, std::vector<Frame>& out);
     // Strokes in signal units; may be called while another thread renders.
     void setDrawing(const std::vector<std::vector<Frame>>& strokes);
+    void setModel(const std::vector<Edge>& m) { std::lock_guard g(lock_); wire.set(m); }
+    bool hasModel() { std::lock_guard g(lock_); return !wire.empty(); }
+    void likeModel(Wire& copy) { std::lock_guard g(lock_); copy.like(wire); copy.turn(wire.turned()); }
+    Wire wire;                       // its knobs may be turned at any time
     std::vector<Frame> loop() { std::lock_guard g(lock_); return loop_; }
 private:
     std::mutex lock_;
@@ -29,6 +37,8 @@ private:
     std::vector<Frame> game_;  // the pass being played
     std::vector<std::vector<Frame>> lines_;
     size_t gameAt_ = 0;
+    std::vector<Frame> around_;  // once around the model
+    size_t aroundAt_ = 0;
     int passes_ = 0;
     double t_ = 0, carry_ = 0;
 };

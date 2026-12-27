@@ -25,11 +25,11 @@ void Panel::go(int page) {
     hot_ = open_ = active_ = -1;
     dirtyAll_ = true;
 }
-void Panel::section(const char* t, int to) {
+void Panel::section(const char* t, int next, int back) {
     endRow();
     cy_ += 6;
     Item k{Section, t, M, cy_, W - 2 * M, 16};
-    k.to = to;
+    k.next = next; k.back = back;
     add(std::move(k));
     cy_ += 21;
     rowStart_ = items_.size();
@@ -235,17 +235,19 @@ void Panel::paint(const Item& k, bool hot) {
     switch (k.kind) {
     case Section: {
         use(Rule);
-        text(c, cased(k.label), k.x, k.y + 12, 10.5, 0, true);
+        const double left = k.x + (k.back < 0 ? 0 : 19);
+        text(c, cased(k.label), left, k.y + 12, 10.5, 0, true);
         cairo_text_extents_t e;
         cairo_text_extents(c, cased(k.label).c_str(), &e);
         cairo_set_line_width(c, 1);
         use(Rule, .35);
-        cairo_move_to(c, k.x + e.x_advance + 8, k.y + 8.5);
-        cairo_line_to(c, k.x + k.w - (k.to < 0 ? 0 : 17), k.y + 8.5);
+        cairo_move_to(c, left + e.x_advance + 8, k.y + 8.5);
+        cairo_line_to(c, k.x + k.w - (k.next < 0 ? 0 : 17), k.y + 8.5);
         cairo_stroke(c);
-        if (k.to >= 0) {  // forward to another page, or back to the first
-            const double x = k.x + k.w - 6.5, y = k.y + 8.5, d = k.to ? 6 : -6;
-            use(Rule, hot ? 1 : .6);
+        for (const bool back : {false, true}) {
+            if ((back ? k.back : k.next) < 0) continue;
+            const double x = back ? k.x + 6.5 : k.x + k.w - 6.5, y = k.y + 8.5, d = back ? -6 : 6;
+            use(Rule, hot && hotBack_ == back ? 1 : .6);
             cairo_move_to(c, x + d, y);
             cairo_line_to(c, x - d, y - 6);
             cairo_line_to(c, x - d, y + 6);
@@ -668,7 +670,7 @@ int Panel::at(float x, float y) const {
     for (size_t i = 0; i < items_.size(); i++) {
         const Item& k = items_[i];
         if (k.page != shown_) continue;
-        if (k.kind == Section && (k.to < 0 || x < k.x + k.w - 24)) continue;
+        if (k.kind == Section && !onBack(k, x * s_) && (k.next < 0 || x < k.x + k.w - 24)) continue;
         if (x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h) return int(i);
     }
     return -1;
@@ -681,7 +683,9 @@ void Panel::hover(float x, float y) {
         return;
     }
     int h = at(x, y);
-    if (h == hot_) return;
+    const bool back = h >= 0 && items_[size_t(h)].kind == Section && onBack(items_[size_t(h)], x);
+    if (h == hot_ && back == hotBack_) return;
+    hotBack_ = back;
     int old = hot_;
     hot_ = h;
     if (dirtyAll_) return;
@@ -716,7 +720,7 @@ bool Panel::press(float x, float y, int clicks) {
     if (i < 0) return false;
     Item& k = items_[size_t(i)];
     switch (k.kind) {
-    case Section: go(k.to); break;
+    case Section: go(onBack(k, x) ? k.back : k.next); break;
     case Color:
         open_ = i;
         k.get(pick_);

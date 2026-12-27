@@ -52,7 +52,8 @@ public:
     Crt crt;
     Panel panel;
     Caption caption;
-    bool hold = false;
+    bool hold = false;                    // the beam goes on drawing the last moment, or a still
+    void still(std::vector<Frame> loop, int rate) { if (held_ && !loop.empty()) loop_ = std::move(loop), loopRate_ = rate, loopAt_ = 0; }
     std::vector<std::vector<Frame>> strokes;
     int testSource = 2;     // the value of st.source that selects the generator
 
@@ -64,6 +65,7 @@ public:
     // One frame of signal. Finishes a photo when its exposure ends.
     void step(const std::vector<Frame>& in, int rate, double dt);
 
+    bool modelMode() const { return st.source == testSource && st.pattern == Generator::Model; }
     bool drawMode() const { return st.source == testSource && st.pattern == Generator::Draw; }
     bool gameMode() const { return st.source == testSource && st.pattern == Generator::Game; }
     void startDraw() {
@@ -81,6 +83,7 @@ public:
     void writeStrokes(std::ostream&) const;
     static std::vector<std::vector<Frame>> readStrokes(const std::string& text);
     void photo();
+    bool quiet = false;     // the signal is a test pattern from elsewhere
     bool recording = false; // set it to start or stop filming
     void stopRecording();   // before the GL context goes away
     void fit();
@@ -114,6 +117,12 @@ private:
     bool canRestore_ = false;
     std::string recText_;
     void record(const std::vector<Frame>& in, int rate);
+    std::vector<Frame> past_, loop_, again_;  // the latest input, and what is repeated on hold
+    int pastRate_ = 0, loopRate_ = 48000;
+    size_t loopAt_ = 0;
+    double loopCarry_ = 0;
+    bool held_ = false;
+    void findLoop();
     void replace(std::vector<std::vector<Frame>> s);
     std::string drawingName_;  // last saved or loaded, to suggest the next name from
     std::string message_, photoPath_;

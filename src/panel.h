@@ -12,8 +12,8 @@ public:
     Panel() { colors(nullptr, nullptr); }
     static constexpr float W = 300, H = 828;  // layout units
 
-    // to: the page that an arrow at the end of the line leads to, if any.
-    void section(const char* title, int to = -1);
+    // next, back: the pages that arrows at the right and left end of the line lead to, if any.
+    void section(const char* title, int next = -1, int back = -1);
     void page(int n);         // what follows goes on this page
     // A colour as hex code, with a picker. get and set use hue, saturation and value.
     void color(const char* label, std::function<void(float*)> get, std::function<void(const float*)> set);
@@ -96,7 +96,7 @@ private:
         std::function<std::vector<std::string>()> list;
         std::function<void(const std::string&)> pick;
         bool centred = false;
-        int page = 0, to = -1;
+        int page = 0, next = -1, back = -1;
         std::function<void(float*)> get;
         std::function<void(const float*)> set;
     };
@@ -130,6 +130,7 @@ private:
     float cy_ = 54;
     size_t rowStart_ = 0;
     int w_ = 0, h_ = 0, active_ = -1, hot_ = -1;
+    bool hotBack_ = false;                // of a section's two arrows, the left one
     float s_ = 1;
     bool dirtyAll_ = true, dirtyStatus_ = true, ok_ = true;
     std::string st1_, st2_;
@@ -139,6 +140,7 @@ private:
 
     void go(int page);
     int at(float x, float y) const;
+    bool onBack(const Item& k, float x) const { return k.back >= 0 && x / s_ < k.x + 24; }
     void paint(const Item&, bool hot);
     void paintStatus();
     void upload(float y, float h);

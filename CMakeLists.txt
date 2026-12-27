@@ -1,6 +1,6 @@
 # Windows and macOS builds (experimental). On Linux use the Makefile.
 cmake_minimum_required(VERSION 3.24)
-project(osci VERSION 0.3.0 LANGUAGES C CXX)
+project(osci VERSION 0.4.0 LANGUAGES C CXX)
 if(APPLE)
   enable_language(OBJCXX)
 elseif(WIN32)
@@ -28,7 +28,7 @@ endif()
 find_path(MINIAUDIO_DIR miniaudio.h REQUIRED)
 
 add_library(core STATIC src/tap.cpp src/crt.cpp src/panel.cpp src/platform.cpp src/recorder.cpp src/scope.cpp src/caption.cpp src/font.cpp
-  src/shape.cpp src/generator.cpp src/pong.cpp)
+  src/shape.cpp src/generator.cpp src/pong.cpp src/wire.cpp)
 file(GLOB FONT_FILES fonts/*.ttf)
 set_source_files_properties(src/font.cpp PROPERTIES COMPILE_DEFINITIONS "FONTS=\"${CMAKE_SOURCE_DIR}/fonts\"" OBJECT_DEPENDS "${FONT_FILES}")
 target_include_directories(core PUBLIC src ${CAIRO_STATIC_INCLUDE_DIRS})
@@ -44,7 +44,7 @@ else()
 endif()
 
 # --- application
-add_executable(osci src/main.cpp src/strip.cpp src/tracer.cpp src/render.cpp src/morph.cpp src/audio_ma.cpp src/capture.cpp src/player.cpp)
+add_executable(osci src/main.cpp src/strip.cpp src/tracer.cpp src/render.cpp src/morph.cpp src/glb.cpp src/link.cpp src/audio_ma.cpp src/capture.cpp src/player.cpp)
 target_include_directories(osci PRIVATE ${MINIAUDIO_DIR})
 target_link_libraries(osci PRIVATE core SDL3::SDL3 SndFile::sndfile)
 if(WIN32)

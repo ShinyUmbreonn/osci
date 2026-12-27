@@ -7,7 +7,7 @@ osci=$1 n=$2 videos=$3 music=$4
   ; click 970 618; type バッドアップル Bad Apple; key Return; shot shot-$n-text.png
   ; click 970 618; click 982 74; click 982 74; click 982 74; click 982 96; click 900 118; type ffaa33; key Return; click 982 141; shot shot-$n-style.png; click 900 74; shot shot-$n-fonts.png; key Escape; key Return
   ; key r; wait 4; key r; wait 6; shot shot-$n-rec.png
-  ; click 982 54; click 980 73; click 900 107; type 402010; shot shot-$n-theme.png; key Return; click 982 174; shot shot-$n-vector.png; click 982 54
+  ; click 982 54; click 980 73; click 900 107; type 402010; shot shot-$n-theme.png; key Return; click 982 174; shot shot-$n-vector.png; click 777 54
   ; click 790 143; drag 200 200 400 400; drag 400 200 200 400; click 820 167; type ねこ cat; shot shot-$n-name.png; key Return; wait 1
   ; click 930 167; shot shot-$n-load.png; click 800 190
   ; key 7; wait 1; drag 300 300 300 180; wait 1; shot shot-$n-pong.png
@@ -48,4 +48,17 @@ cat model.log
 if [ "$n" = windows ]; then
   grep -q "pyramid" model.log && { echo "FAIL  doesn't load a model"; exit 1; }
   [ -e shot-$n-model.png ] && echo "ok    draws a model" || { echo "FAIL  no picture of the model"; exit 1; }
+fi
+# Quick render: a second of the drawing, filmed without playing it.
+if command -v ffprobe > /dev/null; then
+  ffmpeg -v error -y -i "$(find "$music" -name '*cat.wav' | head -1)" -t 1 quick.wav
+  "$osci" --fresh --render quick.wav > render.log 2>&1 &
+  pid=$!
+  i=0
+  while kill -0 $pid 2>/dev/null && [ $i -lt 300 ]; do i=$((i + 1)); sleep 1; done
+  kill -9 $pid 2>/dev/null && echo "      rendering took too long" || true
+  tail -3 render.log
+  frames=$(ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 "$videos/quick.mp4" | tr -dc 0-9)
+  sound=$(ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$videos/quick.mp4" | tr -dc a-z)
+  [ "$frames" = 60 ] && [ "$sound" = aac ] && echo "ok    quick render, after $i s" || { echo "FAIL  quick render: ${frames:-no} frames, sound ${sound:-none}"; exit 1; }
 fi

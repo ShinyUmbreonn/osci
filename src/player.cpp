@@ -61,7 +61,8 @@ bool Player::openTest(Generator& gen, int pattern, const std::string& sink) {
     channels_ = 2;
     rate_ = Generator::Rate;
     frames_ = 0;
-    over_ = 1;
+    over_ = Generator::rate(pattern) / Generator::Rate;
+    if (over_ > 1) beam_.assign(size_t(Cap) * 2, Frame{0, 0});
     reset();
     level_ = .1f;  // -20 dB: the patterns are near full scale and mostly harsh buzzes
     pattern_ = pattern;
@@ -84,6 +85,7 @@ void Player::draw(std::shared_ptr<const Path> p) {
 }
 
 bool Player::start(const std::string& sink) {
+    link_.announce(title, beamRate(), level_ < 1);
     playing_ = out_.start(rate_, sink, [](void* me, float* out, uint32_t n) { static_cast<Player*>(me)->fill(out, n); }, this);
     return playing_;
 }
@@ -98,8 +100,19 @@ void Player::generate() {
             continue;
         }
         gen_->render(pattern_, 1024.0 / rate_, buf);
-        for (size_t i = 0; i < buf.size(); i++) ring_[(w + i) & (Cap - 1)] = buf[i];
-        w_.store(w + buf.size(), std::memory_order_release);
+        size_t n = buf.size();
+        if (over_ > 1) {                  // the speakers get the average
+            n = 1024;
+            buf.resize(n * size_t(over_), Frame{0, 0});
+            const uint64_t cap = beam_.size();
+            for (size_t i = 0; i < buf.size(); i++) beam_[(w * uint64_t(over_) + i) & (cap - 1)] = buf[i];
+            for (size_t i = 0; i < n; i++) {
+                Frame f{0, 0};
+                for (size_t j = 0; j < size_t(over_); j++) { const Frame& g = buf[i * size_t(over_) + j]; f.l += g.l / float(over_); f.r += g.r / float(over_); }
+                ring_[(w + i) & (Cap - 1)] = f;
+            }
+        } else for (size_t i = 0; i < n; i++) ring_[(w + i) & (Cap - 1)] = buf[i];
+        w_.store(w + n, std::memory_order_release);
     }
 }
 
@@ -156,6 +169,8 @@ void Player::fill(float* out, uint32_t n) {  // realtime thread: no locks, no al
         out[2 * i] = std::clamp(level_ * gain_ * f.l, -1.f, 1.f);
         out[2 * i + 1] = std::clamp(level_ * gain_ * f.r, -1.f, 1.f);
     }
+    if (over_ > 1) link_.send(beam_.data(), beam_.size(), p * uint64_t(over_), got * uint32_t(over_));
+    else link_.send(ring_.data(), Cap, p, got);
     p_.store(p + got, std::memory_order_release);
     block_.store(n, std::memory_order_relaxed);
 }
@@ -163,6 +178,7 @@ void Player::fill(float* out, uint32_t n) {  // realtime thread: no locks, no al
 void Player::pause(bool p) {
     if (!playing_ || p == paused_) return;
     paused_ = p;
+    if (!p) link_.announce(title, beamRate(), level_ < 1);
     out_.pause(p);
 }
 

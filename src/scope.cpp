@@ -305,7 +305,7 @@ void Scope::record(const std::vector<Frame>& in, int rate) {
         return;
     }
     // Patterns are near full scale and harsh: as quiet as on the speakers.
-    const float level = st.source == testSource ? .1f : 1.f;
+    const float level = st.source == testSource || quiet ? .1f : 1.f;
     if (!rec_.push(in, level, [&](int fbo) { crt.draw(fbo, 0, 0, Recorder::W, Recorder::H, st.crt(), false); })) {
         stopRecording();
         panel.invalidate();
@@ -411,7 +411,7 @@ void Scope::addControls(std::function<void()> openFile, std::function<void()> mo
     panel.endRow();
 
     panel.page(1);
-    panel.section("THEME", 0);
+    panel.section("THEME", -1, 0);
     panel.select("COLORS", &st.ui.mode, {"STOCK", "AUTO", "CUSTOM"}, [this] {
         static const char* n[] = {"slate and amber", "follows the beam and the filter", "click a color to change it"};
         return std::string(n[st.ui.mode]);
@@ -434,7 +434,7 @@ void Scope::addControls(std::function<void()> openFile, std::function<void()> mo
     if (more) more();
 
     panel.page(2);  // on view while the text behind the beam is being edited
-    panel.section("TEXT", 0);
+    panel.section("TEXT", -1, 0);
     Caption::Look& look = caption.look;
     panel.choose("FONT", fontNames, [&look] { return look.font.empty() ? std::string(kDefaultFont) : look.font; }, [&look](const std::string& n) { look.font = n == kDefaultFont ? "" : n; });
     panel.select("STYLE", &look.style, {"BOLD", "REGULAR", "BOLD ITALIC", "ITALIC"});
@@ -522,11 +522,54 @@ void Scope::draw(int fbo, bool exposed) {
     if (st.panel) panel.draw(fbo, pw - panelW, ph);
 }
 
-void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
+// The last moment of the signal as a loop, cut where its ends fit best: figures repeat themselves.
+void Scope::findLoop() {
+    loop_.clear();
+    loopAt_ = 0;
+    loopRate_ = std::max(1, pastRate_);
+    const size_t n = past_.size(), least = size_t(loopRate_ / 80), look = size_t(loopRate_ / 200), step = std::max<size_t>(1, look / 64);
+    if (n < 2 * least + look) { loop_ = past_; return; }
+    size_t best = least;
+    float lowest = 1e30f;
+    for (size_t lag = least; lag + look < n; lag += std::max<size_t>(1, size_t(loopRate_ / 48000))) {
+        float e = 0;
+        for (size_t i = n - look; i < n; i += step) {
+            const Frame &a = past_[i], &b = past_[i - lag];
+            e += (a.l - b.l) * (a.l - b.l) + (a.r - b.r) * (a.r - b.r);
+        }
+        if (e < lowest) lowest = e, best = lag;
+    }
+    loop_.assign(past_.end() - long(best), past_.end());
+    const size_t blend = size_t(loopRate_ / 1000);  // what is left of the gap is closed within a millisecond
+    for (size_t i = 0; i < blend && blend < best; i++) {
+        Frame& f = loop_[best - blend + i];
+        const Frame& g = past_[n - best - blend + i];
+        const float u = float(i + 1) / float(blend);
+        f.l += (g.l - f.l) * u; f.r += (g.r - f.r) * u;
+    }
+}
+
+void Scope::step(const std::vector<Frame>& input, int rate, double dt) {
+    if (hold) {
+        if (!held_) findLoop(), held_ = true;
+        rate = loopRate_;
+        const double want = dt * rate + loopCarry_;
+        again_.resize(size_t(want));
+        loopCarry_ = want - double(again_.size());
+        for (Frame& f : again_) {
+            if (loopAt_ >= loop_.size()) loopAt_ = 0;
+            f = loop_.empty() ? Frame{0, 0, -1} : loop_[loopAt_++];
+        }
+    } else {
+        held_ = false;
+        if (rate != pastRate_) past_.clear(), pastRate_ = rate;
+        past_.insert(past_.end(), input.begin(), input.end());
+        if (const size_t most = size_t(rate) / 10; past_.size() > 2 * most) past_.erase(past_.begin(), past_.end() - long(most));
+    }
+    const std::vector<Frame>& in = hold ? again_ : input;
     bool exposing = crt.exposing();
     crt.caption = caption.texture();
     caption.ink(crt.ink, st.phosphor), crt.inkGlows = caption.look.glow;
-    if (exposing && hold) hold = false, panel.invalidate();  // a photo needs a running beam
     if (gameMode() && !gameWas_) say(panel.keyboard ? "mouse or arrow keys, space pauses" : "move the mouse to play");
     gameWas_ = gameMode();
     AmpSettings a = st.amp();
@@ -535,10 +578,6 @@ void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
     float now = 0;
     for (const Beam& b : beam_) now = std::max({now, std::abs(b.x - a.posX), std::abs(b.y - a.posY)});
     peak_ = std::max(peak_ * float(std::exp(-dt / 2)), now / a.divPerUnit);
-    if (hold) {
-        if (rec_.active() && !recording) rec_.stop();
-        return;
-    }
     if (st.solid() && !solidWas_) say("3D is experimental: right-drag to turn it");
     solidWas_ = st.solid();
     const double span = double(in.size()) / rate;
@@ -546,7 +585,8 @@ void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
     else if (st.solid() && !drawing_)  // flat while a stroke is being drawn, to keep it under the pointer
         depth_.run(beam_, span, st.depth * 4, std::abs(st.spin - .5f) < .02f ? 0 : (st.spin - .5f) * 5);
     crt.step(beam_, float(dt), st.crt());
-    record(in, rate);
+    if (!hold) record(in, rate);
+    else if (rec_.active() && !recording) rec_.stop();
     if (exposing && !crt.exposing() && !photoPath_.empty()) {
         Offscreen o(tube_.w, tube_.h);
         crt.draw(int(o.fbo), 0, 0, tube_.w, tube_.h, st.crt(), true);

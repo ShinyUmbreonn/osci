@@ -40,8 +40,10 @@ struct Path {
     std::vector<Edge> edges;
     Dot middle;                           // their mean: where the beam rests on average
     float radius = 0;                     // of the ball around it all
-    explicit Path(const std::vector<Line>& lines);
-    explicit Path(std::vector<Edge> model);
+    int cols = 1, rows = 1;               // copies of it, side by side
+    explicit Path(const std::vector<Line>& lines, int cols = 1, int rows = 1);
+    explicit Path(std::vector<Edge> model, int cols = 1, int rows = 1);
+    size_t copies() const { return size_t(cols * rows); }
     size_t size() const { return x.size(); }
 
 private:
@@ -72,6 +74,7 @@ public:
     void run(const Frame* song, size_t n, Frame* beam, Frame* heard);
     // Goes on to a later place in the song, given its loudness there.
     void jump(double seconds, float loudness);
+    double turned() const { return angle_; }
     static float loudness(float before, Frame f, int rate);
     void like(Morph& other);              // same picture and settings
 
@@ -86,22 +89,34 @@ private:
     float px_[Low]{}, py_[Low]{};         // latest positions
     unsigned at_ = 0, ago_ = 0;
     Frame past_[4]{};
-    float env_ = 0, dcx_ = 0, dcy_ = 0, loud_ = 1;
+    float env_ = 0, dcx_ = 0, dcy_ = 0;
+    // How the song is laid onto the picture: the middle, and a 2 by 2 matrix. As the picture turns
+    // these jump, so what is used glides after them (twice, for a soft start and end).
+    static constexpr int Fits = 6;
+    float aim_[Fits]{}, glide_[Fits]{}, fitNow_[Fits]{}, back_[4]{};  // back_: from there to the song
+    bool snap_ = true;
     double turn_ = 0;
-    // The points as seen now, block by block.
+    std::atomic<double> angle_{0};        // the same, for others
+    // The points as seen now, block by block. Of each point, all copies in turn.
     std::vector<float> sx_, sy_, seen_;
     std::vector<unsigned> drawn_;
     size_t block_ = 0;
     float cost_[Block]{};
     unsigned hop_ = 0;
     float cx_ = 0, cy_ = 0, ux_ = .7071f, uy_ = .7071f, a1_ = 0, a2_ = 0;  // middle, longer axis, room along both
-    float ca_ = 1, sa_ = 0, ct_ = 1, st_ = 0, fit_ = 1;
+    float ca_ = 1, sa_ = 0, ct_ = 1, st_ = 0, fit_ = 1, fill_ = 1;
+    const Path* fitted_ = nullptr;
+    float fitTilt_ = 0;
+    bool fitSpins_ = false;
     bool flat_ = true, culled_ = false;
     std::vector<uint8_t> hidden_;         // per edge
     void cull();
     Dot show(Dot d) const;
     void project(size_t block);
+    Dot place(Dot d, size_t copy) const;  // where a copy has it
+    friend std::vector<Frame> stillOf(Morph&, const std::vector<Edge>&, int, double);
     void measure();
+    void undo();                          // finds back_
 };
 
 // Reads a sound file faster than it plays, drawing or as it is. Pieces of the song are worked on
@@ -130,6 +145,10 @@ private:
     size_t used_ = 0;
     void feed();
 };
+
+// The bare picture, as it is at that angle: a loop of the beam's signal, without any song. With
+// nothing to follow, the beam can walk along the lines (edges: the same picture) instead of hopping.
+std::vector<Frame> stillOf(Morph& like, const std::vector<Edge>& edges, int rate, double angle);
 
 // Writes the whole song, drawing, as a sound file. Settings are taken from the given one.
 bool saveMorph(const std::string& song, Morph& like, const std::string& to, std::string& error);

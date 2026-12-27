@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -24,7 +25,7 @@ static void usage() {
          "    --source monitor|mic|test   input (default: what's playing)\n"
          "    --start SECONDS             where to begin in the first file\n"
          "    --target NAME               capture (or play files to) one PipeWire node (elsewhere: part of a device name)\n"
-         "    --pattern N                 test pattern 1-7 (implies --source test)\n"
+         "    --pattern N                 test pattern 1-8 (implies --source test); 8 is the 3D model given\n"
          "    --sound                     play the test pattern through the speakers too\n"
          "    --set NAME=VALUE            override a setting, names as in the settings file\n"
          "    --text \"SONG NAME\"         put text behind the trace\n"
@@ -33,12 +34,13 @@ static void usage() {
          "    --fullscreen\n"
          "    --shot FILE.png             render offscreen for --seconds N (default 1), save, exit\n"
          "    --render                    turn the given files into videos in Videos/osci without playing them, exit\n"
+         "    --copies N                  of the picture or model a song draws, up to 48\n"
          "    --size WxH                  window or shot size\n"
          "    --fps N                     frame rate used by --shot (default 120)\n\n"
          "  Tab panel   F fullscreen   Space hold   P photo   R record video   W wave / XY   V 3D (experimental)   E erase   K keep (storage screen)   G phosphor   T tube\n"
-         "  S source    1-5 test patterns   7 pong   D draw on the screen   Z undo stroke   J show lines joining strokes   M hear test pattern   6 Tek 5103N look   A fit   X/Y invert   arrows gain, intensity (Shift: brightness)   0 reset   Ctrl+Q quit\n"
+         "  S source    1-5 test patterns   7 pong   8 3D model   D draw on the screen   Z undo stroke   J show lines joining strokes   M hear test pattern   6 Tek 5103N look   A fit   X/Y invert   arrows gain, intensity (Shift: brightness)   0 reset   Ctrl+Q quit\n"
          "  O open files   [ ] seek 5 s   N / B next, previous file   buttons, seek bar and volume are under the tube\n"
-         "  Second page: a song can draw a picture you trace, or a 3D model (OBJ, STL). Either can be dropped on the window or named like a song.\n"
+         "  Second page: a song can draw a picture you trace, or a 3D model (GLB, OBJ, STL), and a model can be a sound of its own. Either can be dropped on the window or named like a song.\n"
          "  Plays FLAC, WAV, AIFF, OGG, Opus and MP3; files can also be dropped on the window.");
 }
 
@@ -51,6 +53,7 @@ int main(int argc, char** argv) {
     bool hasCaption = false, renderOnly = false;
     std::vector<std::string> script;
     std::string windowShot;
+    int copies = 1;
     size_t scriptAt = 0;
     double scriptDue = 0;
     std::vector<std::string> sets;
@@ -81,6 +84,7 @@ int main(int argc, char** argv) {
         else if (a == "--fullscreen") full = true;
         else if (a == "--shot") shot = next();
         else if (a == "--render") renderOnly = true;
+        else if (a == "--copies") copies = atoi(next().c_str());
         else if (a == "--script") {  // for tests: "wait 1; click 970 618; type hello; key Return; drag 1 2 3 4; shot a.png"
             std::istringstream s(next());
             for (std::string k; std::getline(s, k, ';');) if (size_t at = k.find_first_not_of(' '); at != std::string::npos) script.push_back(k.substr(at));
@@ -122,7 +126,7 @@ int main(int argc, char** argv) {
     }
     st.clamp();
 
-    SDL_SetAppMetadata("osci", "0.3.0", "osci");
+    SDL_SetAppMetadata("osci", "0.4.0", "osci");
     if (!shot.empty() || renderOnly) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
@@ -146,6 +150,8 @@ int main(int argc, char** argv) {
     Audio audio;
     Player player;
     size_t track = 0;
+    Link link;                            // to another osci that is playing
+    bool linked = false;
     scope.init();
 
     bool running = true, soundWas = false;
@@ -154,6 +160,7 @@ int main(int argc, char** argv) {
     auto playTrack = [&](size_t i) {  // skips files that won't open
         for (size_t tries = 0; tries < files.size(); tries++) {
             track = (i + tries) % files.size();
+            player.title = fs::path(files[track]).stem().string();
             if (player.open(files[track], target)) {
                 st.source = 3;
                 hold = false;
@@ -174,10 +181,19 @@ int main(int argc, char** argv) {
     std::vector<Edge> model;
     bool solid = true;
     std::string figure;                   // name of what is being drawn
-    float morphK = .3f, spinK = .5f, tiltK = .5f;
+    // The model by itself, as a sound.
+    bool wired = false, wiredWas = false, pickToWire = false, soundBefore = false;
+    int sourceBefore = 0, patternBefore = 0;
+    std::string wireName;
+    float morphK = .3f, spinK = .5f, tiltK = .5f, copyK = 0, pitchK = .5f;
+    int see = 0;                          // how much of the picture being traced
+    static constexpr int kGrids[][2] = {{1, 1}, {2, 1}, {2, 2}, {3, 2}, {3, 3}, {4, 3}, {5, 4}, {6, 5}, {8, 6}};
+    auto grid = [&] { return kGrids[std::lround(copyK * float(std::size(kGrids) - 1))]; };
+    while (copyK < 1 && grid()[0] * grid()[1] < copies) copyK = std::min(1.f, copyK + 1 / float(std::size(kGrids) - 1));
+    const int* gridWas = kGrids[0];
     std::future<std::string> saving;
     auto usePath = [&] {
-        auto p = !morphing ? nullptr : model.empty() ? std::make_shared<const Path>(tracer.lines()) : std::make_shared<const Path>(model);
+        auto p = !morphing ? nullptr : model.empty() ? std::make_shared<const Path>(tracer.lines(), gridWas[0], gridWas[1]) : std::make_shared<const Path>(model, gridWas[0], gridWas[1]);
         player.draw(p && p->size() ? p : nullptr);
     };
     auto extension = [](const std::string& f) {
@@ -189,14 +205,15 @@ int main(int argc, char** argv) {
     auto openFigures = [&](std::vector<std::string>& list) {
         std::erase_if(list, [&](const std::string& f) {
             const std::string e = extension(f);
-            const bool shape = e == ".obj" || e == ".stl", photo = e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" || e == ".gif" || e == ".tga";
+            const bool shape = e == ".obj" || e == ".stl" || e == ".glb", photo = e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" || e == ".gif" || e == ".tga";
             if (!shape && !photo) return false;
             std::string error;
             if (shape) {
                 auto edges = loadModel(f, error);
                 if (!edges.empty()) {
                     model = std::move(edges);
-                    figure = fs::path(f).stem().string();
+                    figure = wireName = fs::path(f).stem().string();
+                    scope.gen.setModel(model);
                     tracer.on = false;
                     if (spinK == .5f) spinK = .6f;
                     if (tiltK == .5f) tiltK = .6f;
@@ -209,7 +226,8 @@ int main(int argc, char** argv) {
                 if (tracer.on) st.panel = true, panel.show(1);
             }
             if (!error.empty()) fprintf(stderr, "osci: %s: %s\n", f.c_str(), error.c_str()), scope.say(error);
-            else if (morphing = true; !tracer.on && st.source != 3) scope.say("now pick a song");
+            else if (morphing = true; shape && pickToWire) wired = true;
+            else if (!tracer.on && st.source != 3 && !(shape && scope.modelMode())) scope.say("now pick a song");
             usePath();
             panel.invalidate();
             return true;
@@ -246,7 +264,7 @@ int main(int argc, char** argv) {
         }, reinterpret_cast<void*>(uintptr_t(evFiles)), win, filters, n, nullptr, true);
     };
     auto openDialog = [&] {
-        pickToRender = false;
+        pickToRender = pickToWire = false;
         static const SDL_DialogFileFilter k[] = {{"Audio", "wav;flac;aiff;aif;ogg;opus;mp3;w64;caf;au"}, {"All files", "*"}};
         openKind(k, 2);
     };
@@ -255,11 +273,14 @@ int main(int argc, char** argv) {
         openKind(k, 1);
     };
     auto openModel = [&] {
-        static const SDL_DialogFileFilter k[] = {{"3D models", "obj;stl"}};
+        pickToWire = false;
+        static const SDL_DialogFileFilter k[] = {{"3D models", "glb;obj;stl"}};
         openKind(k, 1);
     };
+    auto pickWire = [&] { openModel(); pickToWire = true; };
     auto play = [&](std::vector<std::string>& list, bool drop = false) {
         openFigures(list);
+        pickToWire = false;
         if (drop ? dropping == 1 : pickToRender) film(list), list.clear();
         pickToRender = false;
         if (!list.empty()) files.swap(list), playTrack(0);
@@ -281,6 +302,22 @@ int main(int argc, char** argv) {
         saving = std::async(std::launch::async, [song = files[track], like, to] {
             std::string error;
             return saveMorph(song, *like, to.string(), error) ? "saved " + to.filename().string() : error;
+        });
+    };
+    auto saveModel = [&] {
+        if (saving.valid()) return scope.say("still saving");
+        if (!scope.gen.hasModel()) return scope.say("pick a 3D model first");
+        const fs::path dir = homeDir() / "Music" / "osci";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        fs::path to;
+        for (int i = 1; i == 1 || fs::exists(to, ec); i++) to = dir / (wireName + (i > 1 ? " " + std::to_string(i) : "") + ".flac");
+        scope.say("saving");
+        auto like = std::make_shared<Wire>();
+        scope.gen.likeModel(*like);
+        saving = std::async(std::launch::async, [like, to] {
+            std::string error;
+            return saveWire(*like, to.string(), error) ? "saved " + to.filename().string() : error;
         });
     };
     auto toggleFull = [&] { SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); };
@@ -316,14 +353,24 @@ int main(int argc, char** argv) {
         panel.knob("MORPH", &morphK, .3f, [&] { return morphK <= 0 ? std::string("PICTURE") : morphK >= 1 ? std::string("SONG") : fmt("%.0f %%", morphK * 100); });
         panel.knob("SPIN", &spinK, .5f, [&] { return player.morph.spin == 0 ? std::string("STILL") : fmt("%+.2f/s", player.morph.spin); }, true);
         panel.knob("TILT", &tiltK, .5f, [&] { return fmt("%+.0f°", player.morph.tilt * 57.29578); }, true);
+        panel.knob("COPIES", &copyK, 0, [&] { return grid()[0] * grid()[1] == 1 ? std::string("ONE") : std::to_string(grid()[0]) + " x " + std::to_string(grid()[1]); });
         panel.section("TRACING");
         panel.select("TOOL", &tracer.tool, {"LINES", "CURVES"}, [&] {
             return std::string(!tracer.loaded() ? "open a picture first" : tracer.drawing() ? "right click ends it" : "click to add points, drag to move them");
         });
-        panel.knob("PICTURE", &tracer.opacity, .4f, [&] { return fmt("%.0f %%", tracer.opacity * 100); });
-        panel.endRow();
+        panel.select("PICTURE", &see, {"FAINT", "HALF", "CLEAR", "HIDDEN"});
         panel.button("UNDO", [&] { tracer.undo(); });
         panel.button("CLEAR", [&] { tracer.clear(); });
+        panel.endRow();
+        panel.section("JUST THE MODEL");
+        panel.button("3D MODEL", pickWire);
+        panel.toggle("PLAY", &wired);
+        panel.toggle("SOLID", &solid);
+        panel.button("SAVE", saveModel);
+        panel.endRow();
+        panel.knob("PITCH", &pitchK, .5f, [&] { return fmt("%.0f Hz", scope.gen.wire.hertz()); }, true);
+        panel.knob("SPIN", &spinK, .5f, [&] { return player.morph.spin == 0 ? std::string("STILL") : fmt("%+.2f/s", player.morph.spin); }, true);
+        panel.knob("TILT", &tiltK, .5f, [&] { return fmt("%+.0f°", player.morph.tilt * 57.29578); }, true);
         panel.endRow();
     });
     bool morphWas = morphing, traceWas = false, drawWas = false;
@@ -334,6 +381,23 @@ int main(int argc, char** argv) {
         const float s = (spinK - .5f) * 2;
         player.morph.spin = std::abs(s) < .03f ? 0 : s * std::abs(s);
         player.morph.tilt = std::abs(tiltK - .5f) < .01f ? 0 : (tiltK - .5f) * 3.1415927f;
+        tracer.opacity = std::array{.4f, .7f, 1.f, 0.f}[size_t(see)];
+        Wire& wire = scope.gen.wire;
+        wire.pitch = pitchK; wire.spin = player.morph.spin.load(); wire.tilt = player.morph.tilt.load(); wire.solid = solid;
+        // The switch stands for that pattern, played on the speakers.
+        if (wired && !wiredWas && !scope.gen.hasModel()) wired = false, pickWire();
+        const auto heard = [&] { return scope.modelMode() && sound; };
+        if (wired && !wiredWas && !heard()) {
+            sourceBefore = st.source; patternBefore = st.pattern; soundBefore = sound;
+            st.source = 2; st.pattern = Generator::Model;
+            sound = true;
+            hold = false;
+        } else if (!wired && wiredWas && heard()) {
+            st.source = sourceBefore; st.pattern = patternBefore;
+            sound = soundBefore;
+        }
+        wired = heard();
+        if (wired != wiredWas) wiredWas = wired, panel.invalidate();
         if (tracer.on && !traceWas && !tracer.loaded()) tracer.on = false, openPicture();
         if (tracer.on && !traceWas && !model.empty()) model.clear(), figure = tracer.name(), spinK = tiltK = .5f, usePath();
         if (tracer.on && st.panel && panel.shown() != 1) tracer.on = false;  // the page was left
@@ -347,11 +411,53 @@ int main(int argc, char** argv) {
         st.zoom = std::isfinite(want) ? std::clamp(want, .05f, 50.f) : 1;
         traceWas = tracer.on;
         drawWas = tracer.drawing();
-        if (tracer.changed() || morphing != morphWas) usePath();
+        const int* g = tracer.on ? kGrids[0] : grid();  // traced one at a time
+        if (tracer.changed() || morphing != morphWas || g != gridWas) gridWas = g, usePath();
         morphWas = morphing;
         if (saving.valid() && saving.wait_for(std::chrono::seconds(0)) == std::future_status::ready) scope.say(saving.get());
     };
 
+    // On hold a picture or model stays, clean and at the angle it had. Made aside, as it takes a moment.
+    using Still = std::pair<std::vector<Frame>, int>;
+    std::future<Still> posing;
+    struct Pose { const void* what = nullptr; float tilt = 0, pitch = 0; bool solid = false; bool operator==(const Pose&) const = default; } posed;
+    bool stillWas = false;
+    double angle = 0;
+    auto pose = [&] {
+        const bool drawn = st.source == 3 && player.isOpen() && player.morph.active(), wire = scope.modelMode() && scope.gen.hasModel();
+        const bool on = hold && !rendering && (drawn || wire);
+        if (on && !stillWas) {
+            Wire w;
+            if (wire) scope.gen.likeModel(w);
+            const double ahead = (drawn || sound ? player.lead() : 0) * double(player.morph.spin);
+            angle = (drawn ? player.morph.turned() : w.turned()) - ahead;
+            posed = {};
+        }
+        stillWas = on;
+        if (posing.valid() && posing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            Still s = posing.get();
+            if (on) scope.still(std::move(s.first), s.second);
+        }
+        if (!on || posing.valid()) return;
+        const Pose now{drawn ? static_cast<const void*>(player.morph.path().get()) : model.data(), player.morph.tilt, drawn ? 0 : pitchK, solid};
+        if (now == posed) return;
+        posed = now;
+        if (drawn) {
+            auto m = std::make_shared<Morph>();
+            m->like(player.morph);
+            std::vector<Edge> edges = model;
+            if (edges.empty())
+                for (const Line& l : tracer.lines())
+                    for (size_t i = 1; i < l.size(); i++) edges.push_back({l[i - 1], l[i]});
+            posing = std::async(std::launch::async, [m, edges = std::move(edges), rate = player.rate(), beam = player.beamRate(), a = angle] { return Still{stillOf(*m, edges, rate, a), beam}; });
+        } else {
+            auto w = std::make_shared<Wire>();
+            scope.gen.likeModel(*w);
+            w->spin = 0;
+            w->turn(angle);
+            posing = std::async(std::launch::async, [w] { Still s{{}, Generator::rate(Generator::Model)}; w->loop(s.second, s.first); return s; });
+        }
+    };
     std::vector<Frame> in;
     auto simulate = [&](double dt) {
         figures();
@@ -369,6 +475,8 @@ int main(int argc, char** argv) {
             openSource = st.source;
         } else if (st.source < 2 && audio.rateChanged(dt)) audio.open(Audio::Source(st.source), target);
         if (sound) {
+            player.title = scope.modelMode() ? wireName : panel.cased("TEST SIGNAL");
+            if (player.testing() && Generator::rate(player.pattern()) != Generator::rate(st.pattern)) player.close();
             if (!player.testing() && !player.openTest(scope.gen, st.pattern, target)) {
                 sound = soundWas = false;
                 scope.say(player.error());
@@ -383,13 +491,17 @@ int main(int argc, char** argv) {
             if (player.finished()) playTrack(track + 1);  // the list loops
         }
         bool file = st.source == 3 && player.isOpen();
+        linked = st.source == 0 && !hold && link.live();
+        scope.quiet = linked && link.quiet();
         if (hold) in.clear();
+        else if (linked) link.read(dt, in);
         else if (sound) player.read(dt, in);
         else if (st.source == 2) scope.gen.render(st.pattern, dt, in);
         else if (file) player.read(dt, in);
         else if (st.source == 3) in.assign(size_t(dt * 48000), Frame{0, 0});
         else audio.read(dt, in);
-        scope.step(in, st.source == 2 ? Generator::Rate : file ? player.beamRate() : st.source == 3 ? 48000 : audio.rate(), dt);
+        scope.step(in, st.source == 2 ? Generator::rate(st.pattern) : file ? player.beamRate() : st.source == 3 ? 48000 : linked ? link.rate() : audio.rate(), dt);
+        pose();
     };
 
     openFigures(files);
@@ -428,7 +540,7 @@ int main(int argc, char** argv) {
         }
         bool file = st.source == 3;
         bool ok = st.source == 2 || file || audio.live();
-        int rate = file ? player.beamRate() : st.source != 2 ? audio.rate() : Generator::Rate;
+        int rate = file ? player.beamRate() : st.source != 2 ? audio.rate() : Generator::rate(st.pattern);
         panel.setStatus(panel.cased(file ? "FILE" : st.source == 2 ? "TEST SIGNAL" : ok ? "LIVE" : "NO SIGNAL"), fmt("%.1f kHz", rate / 1e3), ok);
         Offscreen o(winW, winH);
         scope.draw(int(o.fbo), true);
@@ -482,6 +594,11 @@ int main(int argc, char** argv) {
                 text = arg;
                 e.type = SDL_EVENT_TEXT_INPUT, e.text.text = text.c_str(), SDL_PushEvent(&e);
             } else if (what == "shot") windowShot = arg;
+            else if (what == "wheel") {
+                float x = 0, y = 0, d = 0;
+                std::istringstream(arg) >> x >> y >> d;
+                scope.wheel(x, y, d, false);
+            }
             else if (what == "drop") dropped = {arg}, play(dropped, true);
             else if (what == "quit") running = false;
             scriptDue = now() + (what == "wait" || what == "click" || what == "drag" ? atof(arg.c_str()) : .3);
@@ -666,10 +783,10 @@ int main(int argc, char** argv) {
         if (t - fpsT >= .5 || scope.message()) {
             static double fps = 0;
             if (t - fpsT >= .5) { fps = fpsN / (t - fpsT); fpsN = 0; fpsT = t; }
-            bool test = st.source == 2, file = st.source == 3, ok = test || (file ? player.isOpen() : audio.live());
-            std::string a = test ? panel.cased(!scope.drawMode() ? "TEST SIGNAL" : scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING") :
-                            file ? (ok ? fs::path(files[track]).stem().string() : panel.cased("PRESS O OR DROP A FILE")) : !audio.error().empty() ? panel.cased(audio.error()) : panel.cased(ok ? "LIVE" : "NO SIGNAL");
-            std::string b = fmt("%.1f kHz", (test ? Generator::Rate : file ? player.beamRate() : audio.rate()) / 1e3) +
+            bool test = st.source == 2, file = st.source == 3, ok = test || linked || (file ? player.isOpen() : audio.live());
+            std::string a = scope.modelMode() ? scope.gen.hasModel() ? wireName : panel.cased("PICK A 3D MODEL") : test ? panel.cased(!scope.drawMode() ? "TEST SIGNAL" : scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING") :
+                            file ? (ok ? fs::path(files[track]).stem().string() : panel.cased("PRESS O OR DROP A FILE")) : linked ? panel.cased("COPYING ") + link.title() : !audio.error().empty() ? panel.cased(audio.error()) : panel.cased(ok ? "LIVE" : "NO SIGNAL");
+            std::string b = fmt("%.1f kHz", (test ? Generator::rate(st.pattern) : file ? player.beamRate() : linked ? link.rate() : audio.rate()) / 1e3) +
                             fmt("   %.0f fps", fps);
             if (auto* msg = scope.message()) b = *msg;
             if (renderWas && !render.progress().empty()) b = render.progress(), panel.invalidate();

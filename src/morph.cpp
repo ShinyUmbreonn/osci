@@ -1,4 +1,6 @@
 #include "morph.h"
+#include "glb.h"
+#include "wire.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -54,6 +56,8 @@ std::vector<Edge> loadModel(const std::string& path, std::string& error) {
                     if (raw.size() % 3 == 0) faces.push_back({raw.size() - 3, raw.size() - 2, raw.size() - 1});
                 }
         }
+    } else if (end == ".glb") {
+        if (!readGlb(all, raw, faces, loose, error)) return {};
     } else {
         std::istringstream s(all);
         for (std::string line, w; std::getline(s, line);) {
@@ -75,7 +79,7 @@ std::vector<Edge> loadModel(const std::string& path, std::string& error) {
         }
     }
     std::erase_if(faces, [&](auto& a) { return std::any_of(a.begin(), a.end(), [&](size_t i) { return !std::isfinite(raw[i].x + raw[i].y + raw[i].z); }); });
-    if (faces.empty() && loose.empty()) { error = "no model in that file (osci takes obj and stl)"; return {}; }
+    if (faces.empty() && loose.empty()) { error = "no model in that file (osci takes glb, obj and stl)"; return {}; }
 
     Dot lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
     auto grow = [&](size_t i) {
@@ -102,11 +106,11 @@ std::vector<Edge> loadModel(const std::string& path, std::string& error) {
         if (fresh) v.push_back(d);
         to[i] = at->second;
     }
-    // Every edge once. Only cuts through flat areas are left out: an STL is all triangles, and in
+    // Every edge once. Only cuts through flat areas are left out: an STL or GLB is all triangles, and in
     // an OBJ it's the diagonal of a four-sided face. Those aren't part of the model.
     struct Seen { Edge e; bool cut = false; };
     std::map<std::pair<size_t, size_t>, Seen> edges;
-    const bool stl = end == ".stl";
+    const bool stl = end == ".stl" || end == ".glb";
     for (auto& a : faces) {
         Dot n;
         float longest = 0;
@@ -152,11 +156,21 @@ struct Chain {                            // a line in one stroke
 void Path::lay(const std::vector<Chain>& chains, double step) {
     struct Point { Dash d; Dot mid; uint32_t edge; };
     std::vector<Point> all;
+    float tiny = 0;                       // details of a model that a small copy has no room for
+    if (copies() > 1 && !edges.empty()) {
+        for (const Chain& c : chains) {
+            float whole = 0;
+            for (size_t i = 1; i < c.p.size(); i++) whole += dist(c.p[i - 1], c.p[i]);
+            tiny = std::max(tiny, whole / 2);
+        }
+        tiny = std::min(tiny, .04f * float(std::max(cols, rows)));
+    }
     double next = step / 2;               // carried on from chain to chain: short ones get their share
     for (const Chain& c : chains) {
         std::vector<float> at{0};
         for (size_t i = 1; i < c.p.size(); i++) at.push_back(at.back() + dist(c.p[i - 1], c.p[i]));
         const float whole = at.back();
+        if (whole < tiny) continue;
         auto spot = [&](float s) {
             size_t i = size_t(std::upper_bound(at.begin(), at.end(), s) - at.begin());
             i = std::clamp<size_t>(i, 1, at.size() - 1);
@@ -166,7 +180,7 @@ void Path::lay(const std::vector<Chain>& chains, double step) {
             const float d = at[i] - at[i - 1], w = c.weight[i - 1];
             const double len = double(d * w);
             for (; next < len; next += step) {
-                const float half = std::min({float(step) / w, .06f, whole / 2});
+                const float half = std::min({float(step) / w, .06f * float(std::max(cols, rows)), whole / 2});
                 const float s = std::clamp(at[i - 1] + float(next / len) * d, half, whole - half);
                 Point q;
                 for (int j = 0; j < 4; j++) {
@@ -188,7 +202,7 @@ void Path::lay(const std::vector<Chain>& chains, double step) {
     }
 }
 
-Path::Path(const std::vector<Line>& in) {
+Path::Path(const std::vector<Line>& in, int c, int r) : cols(c), rows(r) {
     std::vector<Chain> chains;
     double total = 0;
     for (const Line& l : in) {
@@ -206,17 +220,21 @@ Path::Path(const std::vector<Line>& in) {
         total += len;
         chains.push_back(std::move(c));
     }
-    lay(chains, std::max(.016, total / 4000));
+    lay(chains, std::max(.016, total / 4000) * std::max(cols, rows));
 }
 
-Path::Path(std::vector<Edge> model) : edges(std::move(model)) {
+Path::Path(std::vector<Edge> model, int c, int r) : edges(std::move(model)), cols(c), rows(r) {
     // Edges that carry on from one another, as around a circle, become one line.
     std::map<std::tuple<float, float, float>, std::vector<uint32_t>> at;
     auto key = [](Dot d) { return std::tuple(d.x, d.y, d.z); };
     double total = 0;
+    float faint = 0;                      // small copies do without
+    for (const Edge& e : edges) faint = std::max(faint, e.weight / 2);
+    faint = c * r == 1 ? 0 : std::min(faint, .08f * float(std::max(c, r)));
     for (size_t i = 0; i < edges.size(); i++) {
         at[key(edges[i].a)].push_back(uint32_t(i));
         at[key(edges[i].b)].push_back(uint32_t(i));
+        if (edges[i].weight < faint) edges[i].weight = 1e-6f;
         total += double(dist(edges[i].a, edges[i].b) * edges[i].weight);
     }
     std::vector<bool> used(edges.size());
@@ -249,7 +267,7 @@ Path::Path(std::vector<Edge> model) : edges(std::move(model)) {
         }
         chains.push_back(std::move(c));
     }
-    lay(chains, std::clamp(total / 4000, .02, .12));
+    lay(chains, std::clamp(total / 4000, .02, .12) * std::max(cols, rows));  // small ones need fewer, but as long
 }
 
 int Morph::factor(int rate, bool file) {
@@ -283,7 +301,7 @@ void Morph::start(int rate, bool file) {
     }
     for (int n = 0; n <= Taps; n++) shape_[n] = float(h[n]);
     // What ears hear of it.
-    const double cut = std::min(16500., .42 * rate) / fs;
+    const double cut = std::min(14500., .42 * rate) / fs;
     double sum = 0;
     for (int i = 0; i < Low; i++) {
         const double t = i - (Low - 1) / 2., w = .42 + .5 * std::cos(2 * M_PI * t / Low) + .08 * std::cos(4 * M_PI * t / Low);
@@ -306,6 +324,15 @@ Dot Morph::show(Dot d) const {
     return {a * k, (d.y * ct_ - b * st_) * k};
 }
 
+Dot Morph::place(Dot d, size_t copy) const {
+    const int c = path_->cols, r = path_->rows;
+    if (c * r == 1) return d;
+    const float half = std::min(1.f / float(c), .8f / float(r));  // the screen is 10 by 8
+    d = {d.x * fill_, d.y * fill_};
+    const int x = int(copy) % c, y = int(copy) / c;
+    return {d.x * half + float(2 * x + 1 - c) * half, d.y * half + float(r - 1 - 2 * y) * half};
+}
+
 // Edges whose faces all look away are behind the model.
 void Morph::cull() {
     const Path& p = *path_;
@@ -324,17 +351,16 @@ void Morph::cull() {
 static constexpr float Gone = 1e6f;       // points that can't be seen
 void Morph::project(size_t b) {
     const Path& p = *path_;
-    const size_t from = p.size() * b / drawn_.size(), to = p.size() * (b + 1) / drawn_.size();
-    if (flat_) for (size_t i = from; i < to; i++) { const Dot d = show({p.x[i], p.y[i], p.z[i]}); sx_[i] = d.x; sy_[i] = d.y; }
-    else {
-        const float *x = p.x.data(), *y = p.y.data(), *z = p.z.data();
-        float *u = sx_.data(), *v = sy_.data();
-        for (size_t i = from; i < to; i++) {
-            const float a = x[i] * ca_ + z[i] * sa_, c = z[i] * ca_ - x[i] * sa_, k = 3.2f * Scale * fit_ / (3.2f - y[i] * st_ - c * ct_);
-            u[i] = a * k; v[i] = (y[i] * ct_ - c * st_) * k;
-        }
+    const size_t all = sx_.size(), from = all * b / drawn_.size(), to = all * (b + 1) / drawn_.size(), copies = p.copies();
+    Dot at[64];
+    for (size_t c = 0; c < copies; c++) at[c] = place({0, 0}, c);
+    const float small = copies == 1 ? 1 : place({1, 0}, 0).x - at[0].x;
+    for (size_t v = from; v < to;) {
+        const size_t i = v / copies, end = std::min(to, (i + 1) * copies);
+        Dot d = show({p.x[i], p.y[i], p.z[i]});
+        if (culled_ && hidden_[p.edge[i]]) for (; v < end; v++) sx_[v] = Gone;
+        else for (size_t c = v % copies; v < end; v++, c++) sx_[v] = d.x * small + at[c].x, sy_[v] = d.y * small + at[c].y;
     }
-    if (culled_) for (size_t i = from; i < to; i++) if (hidden_[p.edge[i]]) sx_[i] = Gone;
     drawn_[b] = hop_;
 }
 
@@ -345,7 +371,7 @@ void Morph::measure() {
     std::vector<Dot> d;
     for (size_t i = 0; i < n; i += step) {
         if (culled_ && hidden_[path_->edge[i]]) continue;
-        const Dot q = show({path_->x[i], path_->y[i], path_->z[i]});
+        const Dot q = place(show({path_->x[i], path_->y[i], path_->z[i]}), d.size() % path_->copies());
         d.push_back(q);
         mx += q.x; my += q.y; c++;
     }
@@ -361,6 +387,24 @@ void Morph::measure() {
         lo1 = std::min(lo1, a); hi1 = std::max(hi1, a); lo2 = std::min(lo2, b); hi2 = std::max(hi2, b);
     }
     a1_ = std::min(hi1, -lo1); a2_ = std::min({hi2, -lo2, a1_ * 1.2f});
+    // The song gets as much room along both axes of the picture as there is. In one that is just
+    // a line there is only one, which then has to carry all of it.
+    const float thin = 1 - std::min(1.f, a2_ / (a1_ + 1e-6f)), lost = 1 - std::min(1.f, (ux_ + uy_) * .7072f);
+    const float room = .5f, g1 = room * a1_, g2 = room * a2_, both = thin * lost * .7f * g1;
+    aim_[0] = cx_; aim_[1] = cy_;
+    aim_[2] = g1 * ux_ * ux_ + g2 * uy_ * uy_ + both * ux_;
+    aim_[3] = (g1 - g2) * ux_ * uy_ + both * ux_;
+    aim_[4] = (g1 - g2) * ux_ * uy_ + both * uy_;
+    aim_[5] = g1 * uy_ * uy_ + g2 * ux_ * ux_ + both * uy_;
+}
+
+// The inverse of the matrix, short of blowing up noise where the picture is too thin to carry anything.
+void Morph::undo() {
+    const float a = fitNow_[2], b = fitNow_[3], c = fitNow_[4], d = fitNow_[5];
+    const float least = .02f * (a * a + b * b + c * c + d * d) + 1e-5f;
+    const float p = a * a + c * c + least, q = a * b + c * d, r = b * b + d * d + least, det = p * r - q * q;
+    back_[0] = (r * a - q * b) / det; back_[1] = (r * c - q * d) / det;
+    back_[2] = (p * b - q * a) / det; back_[3] = (p * d - q * c) / det;
 }
 
 void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
@@ -369,11 +413,13 @@ void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
         std::lock_guard g(lock_);
         if (path_ != next_) {
             path_ = next_;
-            const size_t c = path_ ? path_->size() : 0;
+            const size_t c = path_ ? path_->size() * path_->copies() : 0;
             sx_.assign(c, 0); sy_.assign(c, 0);
             seen_.assign(c, 0);
             drawn_.assign((c + Block - 1) / Block, 0);
             block_ = 0; hop_ = 0; ago_ = 0;
+            fitted_ = nullptr;
+            snap_ = true;
             if (c) { flat_ = false; ca_ = 1; sa_ = 0; }
         }
     }
@@ -382,13 +428,28 @@ void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
         return;
     }
     const Path& p = *path_;
-    const size_t blocks = drawn_.size();
+    const size_t blocks = drawn_.size(), all = sx_.size(), copies = p.copies();
     const float fs = float(rate_) * float(hops_), m = std::clamp(amount.load(), 0.f, 1.f);
     // Points gain appeal the longer they were not drawn, in turns of all of them.
-    const float wait = .3f * (1 - m) + .02f, turnOf = 1 / float(p.size());
-    const float room = .5f, slow = 1 - std::exp(-6.2832f * 12 / float(rate_));
+    const float wait = (.3f * (1 - m) + .02f) * (copies > 1 ? 3.f : 1.f), turnOf = 1 / float(all);
+    const float patience = copies > 1 ? 12.f : 4.f;
+    const float slow = 1 - std::exp(-6.2832f * 12 / float(rate_)), follow = 1 - std::exp(-1 / (.025f * fs));
     const float spinning = spin.load(), tilted = tilt.load();
     fit_ = .95f / std::max(.95f, 3.2f * p.radius / std::sqrt(10.24f - std::min(9.f, p.radius * p.radius)));
+    if (copies == 1) fill_ = 1;
+    else if (fitted_ != path_.get() || fitTilt_ != tilted || fitSpins_ != (spinning != 0)) {
+        // As big as they can be without touching, however far they turn.
+        fitted_ = path_.get(); fitTilt_ = tilted; fitSpins_ = spinning != 0;
+        float most = .01f;
+        ct_ = std::cos(tilted); st_ = std::sin(tilted);
+        const size_t step = std::max<size_t>(1, p.size() / 400);
+        for (int turn = 0; turn < (spinning == 0 ? 1 : 32); turn++) {
+            ca_ = std::cos(float(turn) * .19634954f); sa_ = std::sin(float(turn) * .19634954f);
+            for (size_t i = 0; i < p.size(); i += step) { const Dot d = show({p.x[i], p.y[i], p.z[i]}); most = std::max({most, std::abs(d.x), std::abs(d.y)}); }
+        }
+        fill_ = .97f / most;
+        ca_ = std::cos(float(turn_) * 6.2831853f); sa_ = std::sin(float(turn_) * 6.2831853f);
+    }
     for (size_t i = 0; i < n; i++) {
         past_[0] = past_[1]; past_[1] = past_[2]; past_[2] = past_[3]; past_[3] = song[i];
         env_ = loudness(env_, song[i], rate_);
@@ -396,23 +457,23 @@ void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
         for (int h = 0; h < hops_; h++, hop_++) {
             if (hop_ % 256 == 0) {
                 turn_ = spinning == 0 ? 0 : std::fmod(turn_ + 256. * spinning / double(fs), 1.);
+                angle_ = turn_;
                 ca_ = std::cos(float(turn_) * 6.2831853f); sa_ = std::sin(float(turn_) * 6.2831853f);
                 ct_ = std::cos(tilted); st_ = std::sin(tilted);
                 const bool was = flat_;
                 flat_ = spinning == 0 && std::abs(tilted) < 1e-4f && p.radius < 1.5f && std::all_of(p.z.begin(), p.z.begin() + long(std::min<size_t>(64, p.size())), [](float z) { return z == 0; });
                 if (hop_ % 1024 == 0) cull();
                 if (!flat_ || !was || hop_ == 0) measure();
+                if (snap_) std::copy_n(aim_, Fits, glide_), std::copy_n(aim_, Fits, fitNow_), snap_ = false;
                 if (flat_ != was || hop_ == 0) for (size_t b = 0; b < blocks; b++) project(b);
             }
             // The song between its samples (Catmull and Rom).
             const float t = float(h) / float(hops_);
             auto between = [&](float a, float b, float c, float d) { return b + .5f * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a))); };
             const float l = between(past_[0].l, past_[1].l, past_[2].l, past_[3].l) * even, r = between(past_[0].r, past_[1].r, past_[2].r, past_[3].r) * even;
-            // It gets as much room along both axes of the picture as there is. In one that is just
-            // a line there is only one, which then has to carry all of it.
-            const float thin = 1 - std::min(1.f, a2_ / (a1_ + 1e-6f)), lost = 1 - std::min(1.f, (ux_ + uy_) * .7072f);
-            const float s1 = (l * ux_ + r * uy_ + thin * lost * .7f * (l + r)) * room * a1_, s2 = (r * ux_ - l * uy_) * room * a2_;
-            const float x = cx_ + s1 * ux_ - s2 * uy_, y = cy_ + s1 * uy_ + s2 * ux_;
+            for (int j = 0; j < Fits; j++) glide_[j] += follow * (aim_[j] - glide_[j]), fitNow_[j] += follow * (glide_[j] - fitNow_[j]);
+            if (hop_ % 16 == 0) undo();
+            const float x = fitNow_[0] + fitNow_[2] * l + fitNow_[3] * r, y = fitNow_[1] + fitNow_[4] * l + fitNow_[5] * r;
             float vx = x, vy = y;
             for (int j = 1; j <= Taps; j++) {
                 const unsigned q = (ago_ - unsigned(j)) % unsigned(Taps);
@@ -420,13 +481,13 @@ void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
             }
             if (++block_ >= blocks) block_ = 0;
             if (!flat_ && hop_ - drawn_[block_] >= 64) project(block_);
-            const size_t from = p.size() * block_ / blocks, c = p.size() * (block_ + 1) / blocks - from;
+            const size_t from = all * block_ / blocks, c = all * (block_ + 1) / blocks - from;
             const float *sx = &sx_[from], *sy = &sy_[from], *seen = &seen_[from];
             const float now = float(hop_ % 16777216u) * turnOf;
             if (hop_ % 16777216u == 0) std::fill(seen_.begin(), seen_.end(), 0.f);
             for (size_t j = 0; j < c; j++) {
                 const float ax = sx[j] - vx, ay = sy[j] - vy;
-                cost_[j] = ax * ax + ay * ay - wait * std::min(4.f, now - seen[j]);
+                cost_[j] = ax * ax + ay * ay - wait * std::min(patience, now - seen[j]);
             }
             size_t best = 0;
             float least = cost_[0];
@@ -443,17 +504,18 @@ void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
             ex_[ago_ % unsigned(Taps)] = mx; ey_[ago_ % unsigned(Taps)] = my;
             ago_++;
             for (int j = 0; j < hold_; j++) {
-                const Dot d = show(p.dash[best][size_t(hold_ == 4 ? j : j * 3)]);
+                const Dot d = place(show(p.dash[best / copies][size_t(hold_ == 4 ? j : j * 3)]), best % copies);
                 beam[(i * size_t(hops_) + size_t(h)) * size_t(hold_) + size_t(j)] = {std::clamp(d.x, -1.f, 1.f), std::clamp(d.y, -1.f, 1.f)};
             }
-            px_[at_] = qx; py_[at_] = qy;
+            // For the ears it is put back to where the song was, and as loud as the song was.
+            const float ox = (qx - fitNow_[0]) * env_, oy = (qy - fitNow_[1]) * env_;
+            px_[at_] = back_[0] * ox + back_[1] * oy; py_[at_] = back_[2] * ox + back_[3] * oy;
             at_ = (at_ + 1) % Low;
         }
         float l = 0, r = 0;
         for (unsigned j = 0; j < Low; j++) l += low_[j] * px_[(at_ + j) % Low], r += low_[j] * py_[(at_ + j) % Low];
         dcx_ += slow * (l - dcx_); dcy_ += slow * (r - dcy_);
-        loud_ += slow * (std::min(8.f, .6f / std::max(.05f, room * a1_)) - loud_);
-        heard[i] = {std::clamp((l - dcx_) * loud_, -1.f, 1.f), std::clamp((r - dcy_) * loud_, -1.f, 1.f)};
+        heard[i] = {std::clamp(l - dcx_, -1.f, 1.f), std::clamp(r - dcy_, -1.f, 1.f)};
     }
 }
 
@@ -467,6 +529,36 @@ float Morph::loudness(float before, Frame f, int rate) {
 void Morph::jump(double seconds, float loudness) {
     env_ = loudness;
     turn_ = std::fmod(seconds * double(spin.load()), 1.);
+}
+
+std::vector<Frame> stillOf(Morph& like, const std::vector<Edge>& edges, int rate, double angle) {
+    Morph m;
+    m.like(like);
+    const auto p = m.path();
+    if (!p || edges.empty()) return {};
+    if (m.spin != 0) m.spin = 1e-9f;      // turned as it is, but not turning
+    m.start(rate);
+    const Frame none[16]{};
+    std::vector<Frame> heard(16), out(16 * size_t(Morph::factor(rate)));
+    m.run(none, 16, out.data(), heard.data());  // finds out where the copies go
+    out.clear();
+    Wire w;
+    w.set(edges);
+    w.tilt = m.tilt.load(); w.solid = m.solid.load();
+    w.turn(m.spin == 0 ? 0 : angle);
+    const size_t copies = p->copies();
+    const double fast = double(rate) * Morph::factor(rate);
+    // Often enough not to flicker, if that leaves time for the details.
+    const double rounds = std::clamp(fast / double(copies) / (fast / double(w.hertz()) / 24), 24., 75.);
+    if (copies == 1) { w.loop(fast, out); return out; }
+    std::vector<Frame> one;
+    w.loop(fast, one, rounds * double(copies));
+    for (size_t c = 0; c < copies; c++)
+        for (const Frame& f : one) {
+            const Dot d = m.place({f.l, f.r}, c);
+            out.push_back({d.x, d.y});
+        }
+    return out;
 }
 
 void Morph::like(Morph& o) {
@@ -579,6 +671,37 @@ bool saveMorph(const std::string& song, Morph& like, const std::string& to, std:
         ok = sf_writef_float(g, flat.data(), sf_count_t(beam.size())) == sf_count_t(beam.size());
         sound.clear();
         beam.clear();
+    }
+    ok = sf_close(g) == 0 && ok;
+    if (!ok) error = "couldn't write all of it";
+    return ok;
+}
+
+bool saveWire(const Wire& like, const std::string& to, std::string& error) {
+    constexpr int Rate = 384000;
+    Wire w;
+    w.like(like);                         // from the front
+    // Ends as it began, so that it can be looped: whole turns take whole loops.
+    const double hz = double(w.hertz()), spin = std::abs(double(w.spin.load()));
+    double seconds = 10;
+    if (spin > 0) seconds = 1 / spin > 60 ? 60 : std::ceil(10 * spin) / spin;
+    const long loops = std::max(1L, std::lround(seconds * hz));
+    if (spin > 0 && 1 / spin <= 60) w.spin = float(std::round(seconds * spin) * hz / double(loops)) * (like.spin < 0 ? -1.f : 1.f);
+    SF_INFO out{};
+    out.samplerate = Rate;
+    out.channels = 2;
+    out.format = SF_FORMAT_FLAC | SF_FORMAT_PCM_16;
+    SNDFILE* g = sf_open(to.c_str(), SFM_WRITE, &out);
+    if (!g) { error = "can't write that file"; return false; }
+    std::vector<Frame> beam;
+    std::vector<float> flat;
+    bool ok = true;
+    for (long i = 0; ok && i < loops; i++) {
+        beam.clear();
+        flat.clear();
+        w.loop(Rate, beam);
+        for (const Frame& f : beam) flat.push_back(f.l), flat.push_back(f.r);
+        ok = sf_writef_float(g, flat.data(), sf_count_t(beam.size())) == sf_count_t(beam.size());
     }
     ok = sf_close(g) == 0 && ok;
     if (!ok) error = "couldn't write all of it";

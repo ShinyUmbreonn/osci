@@ -186,7 +186,7 @@ private:
         scope.panel.section("INPUT", 1);
         scope.panel.select("SOURCE", &scope.st.source, {"TRACK", "TEST SIGNAL"});
         scope.panel.select("PATTERN", &scope.st.pattern,
-                           std::vector<std::string>(Generator::Names, Generator::Names + Generator::Count));
+                           std::vector<std::string>(Generator::Names, Generator::Names + Generator::Model));
         scope.panel.toggle("SYNC WITH APP", &scope.st.sync);
         scope.panel.endRow();
         scope.addControls(nullptr);
@@ -385,6 +385,6 @@ private:
 static const FUID kOsciUID(0x6F736369, 0x58594352, 0x5476A1D3, 0x20261226);
 
 BEGIN_FACTORY_DEF("osci", "", "")
-DEF_CLASS2(INLINE_UID_FROM_FUID(kOsciUID), PClassInfo::kManyInstances, kVstAudioEffectClass, "osci", 0, "Fx|Analyzer", "0.3.0",
+DEF_CLASS2(INLINE_UID_FROM_FUID(kOsciUID), PClassInfo::kManyInstances, kVstAudioEffectClass, "osci", 0, "Fx|Analyzer", "0.4.0",
            kVstVersionString, Osci::create)
 END_FACTORY

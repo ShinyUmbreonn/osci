@@ -4,8 +4,8 @@
 
 static constexpr double Pi = M_PI, Tau = 2 * M_PI;
 
-const char* const Generator::Names[] = {"LISSAJOUS 3:2", "ROSE", "CUBE", "OSCI", "SPOT GRID", "DRAW", "PONG"};
-const int Generator::Count = 7;
+const char* const Generator::Names[] = {"LISSAJOUS 3:2", "ROSE", "CUBE", "OSCI", "SPOT GRID", "DRAW", "PONG", "3D MODEL"};
+const int Generator::Count = 8;
 
 namespace {
 struct P { double x, y; };
@@ -71,7 +71,7 @@ P word(double t) {
 static std::vector<Frame> trace(const std::vector<std::vector<Frame>>& strokes, double length, bool pure);
 
 void Generator::render(int which, double dt, std::vector<Frame>& out) {
-    double want = dt * Rate + carry_;
+    double want = dt * rate(which) + carry_;
     size_t n = size_t(want);
     carry_ = want - double(n);
     out.resize(n);
@@ -96,6 +96,18 @@ void Generator::render(int which, double dt, std::vector<Frame>& out) {
                 }
             }
             f = game_[gameAt_++];
+        }
+        return;
+    }
+    if (which == Model) {
+        std::lock_guard g(lock_);
+        for (Frame& f : out) {
+            if (aroundAt_ >= around_.size()) {
+                around_.clear();
+                aroundAt_ = 0;
+                wire.loop(rate(which), around_);
+            }
+            f = around_[aroundAt_++];
         }
         return;
     }
