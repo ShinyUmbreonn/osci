@@ -299,9 +299,10 @@ int main(int argc, char** argv) {
                 else panel.type(e.text.text);
                 break;
             case SDL_EVENT_KEY_DOWN: {
-                if (panel.picking() && !scope.caption.typing) {
+                if (panel.typing() && !scope.caption.typing) {
                     const SDL_Keycode key = e.key.key;
-                    if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_ESCAPE) panel.close();
+                    if (key == SDLK_RETURN || key == SDLK_KP_ENTER) panel.enter();
+                    else if (key == SDLK_ESCAPE) panel.close();
                     else if (key == SDLK_BACKSPACE) panel.backspace();
                     else if (key == SDLK_V && (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
                         char* clip = SDL_GetClipboardText();
@@ -374,7 +375,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (const bool keys = scope.caption.typing || panel.picking(); keys != SDL_TextInputActive(win)) keys ? SDL_StartTextInput(win) : SDL_StopTextInput(win);
+        if (const bool keys = scope.caption.typing || panel.typing(); keys != SDL_TextInputActive(win)) keys ? SDL_StartTextInput(win) : SDL_StopTextInput(win);
         if (!fresh) scope.caption.sync();
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);

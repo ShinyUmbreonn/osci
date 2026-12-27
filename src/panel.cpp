@@ -1,4 +1,5 @@
 #include "panel.h"
+#include "caption.h"
 #include "crt.h"
 #include "settings.h"
 #include <algorithm>
@@ -134,7 +135,8 @@ static void round(cairo_t* c, double x, double y, double w, double h, double r) 
 }
 // align: 0 left, .5 centre, 1 right; shrinks to fit maxW
 static void text(cairo_t* c, const std::string& s, double x, double y, double size, double align, bool bold, double maxW = 1e9) {
-    cairo_select_font_face(c, kFont, CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    const bool rare = std::any_of(s.begin(), s.end(), [](char k) { return static_cast<unsigned char>(k) >= 0xE0; });  // Japanese and so on
+    cairo_select_font_face(c, rare ? fontFor(s).c_str() : kFont, CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(c, size);
     cairo_text_extents_t e;
     cairo_text_extents(c, s.c_str(), &e);
@@ -472,7 +474,50 @@ void Panel::pickAt(float x, float y) {
     k.set(pick_);
 }
 
+void Panel::ask(const std::string& suggestion, std::function<void(const std::string&)> done) {
+    open_ = pressed_;
+    line_ = suggestion;
+    done_ = std::move(done);
+    fresh_ = dirtyAll_ = true;
+}
+
+void Panel::enter() {
+    const bool ask = asking();
+    close();
+    if (ask) done_(line_);
+}
+
+void Panel::paintAsk() {
+    cairo_t* c = cr_;
+    const Item& k = items_[size_t(open_)];
+    const double y = k.y + k.h + 2, w = W - 2 * M, x = M + 8, in = w - 16;
+    round(c, M, y, w, AskH, 4);
+    use(Well);
+    cairo_fill_preserve(c);
+    use(Rule, .7);
+    cairo_set_line_width(c, 1);
+    cairo_stroke(c);
+    round(c, x, y + 8, in, 22, 3);
+    use(Key);
+    cairo_fill(c);
+    use(fresh_ ? Dim : Ink);  // the suggestion gives way to the first letter
+    text(c, line_, x + 8, y + 23.5, 11.5, 0, true, in - 20);
+    double cx = x + 8, cy;
+    if (!line_.empty()) cairo_get_current_point(c, &cx, &cy);
+    cairo_rectangle(c, fresh_ ? x + 5.5 : cx + 1.5, y + 13, 1.2, 12);
+    use(Accent);
+    cairo_fill(c);
+    use(Dim);
+    text(c, "type a name   enter: save   esc: cancel", W / 2, y + 45, 9.5, .5, false, in);
+}
+
 void Panel::type(const std::string& s) {
+    if (asking()) {
+        if (fresh_) line_.clear();
+        fresh_ = false;
+        for (char ch : s) if (line_.size() < 200 && (static_cast<unsigned char>(ch) >= 0x20 && ch != 0x7F)) line_ += ch;
+        dirtyAll_ = true;
+    }
     if (!picking()) return;
     for (char ch : s) {
         if (ch >= 'A' && ch <= 'F') ch = char(ch + 32);
@@ -490,7 +535,11 @@ void Panel::type(const std::string& s) {
 }
 
 void Panel::backspace() {
-    if (!hex_.empty()) hex_.pop_back();
+    if (asking()) {
+        if (fresh_) line_.clear();
+        while (!line_.empty() && (static_cast<unsigned char>(line_.back()) & 0xC0) == 0x80) line_.pop_back();
+        if (!line_.empty()) line_.pop_back();
+    } else if (!hex_.empty()) hex_.pop_back();
     fresh_ = false;
     dirtyAll_ = true;
 }
@@ -543,6 +592,7 @@ void Panel::draw(int fbo, int x, int winH) {
         for (size_t i = 0; i < items_.size(); i++) if (items_[i].page == shown_) paint(items_[i], int(i) == hot_);
         paintStatus();
         if (picking()) paintPicker();
+        else if (asking()) paintAsk();
         else if (open_ >= 0) paintMenu();
         upload(0, float(h_) / s_);
         dirtyAll_ = dirtyStatus_ = false;
@@ -573,7 +623,7 @@ int Panel::at(float x, float y) const {
 }
 
 void Panel::hover(float x, float y) {
-    if (active_ >= 0 || picking()) return;
+    if (active_ >= 0 || typing()) return;
     if (open_ >= 0) {
         if (int r = rowAt(x, y); r != row_) row_ = r, dirtyAll_ = true;
         return;
@@ -595,6 +645,12 @@ bool Panel::press(float x, float y, int clicks) {
             grab_ = v < SquareH + 11 ? 1 : v < SquareH + 34 ? 2 : 0;
             if (grab_) pickAt(x, y);
         } else open_ = -1, dirtyAll_ = true;
+        return true;
+    }
+    if (asking()) {
+        const Item& k = items_[size_t(open_)];
+        const float v = y / s_ - (k.y + k.h + 2);
+        if (v < 0 || v >= AskH) open_ = -1, dirtyAll_ = true;
         return true;
     }
     if (open_ >= 0) {  // choose, or click elsewhere to close
@@ -625,7 +681,7 @@ bool Panel::press(float x, float y, int clicks) {
         break;
     }
     case Toggle: *k.b = !*k.b; break;
-    case Button: k.fn(); break;
+    case Button: pressed_ = i; k.fn(); break;
     case Menu:
         names_ = k.list();
         open_ = i;
@@ -650,7 +706,7 @@ bool Panel::drag(float x, float y, float dy, bool fine) {
 void Panel::release() { active_ = -1; grab_ = 0; }
 
 bool Panel::wheel(float x, float y, float dir, bool fine) {
-    if (picking()) return false;
+    if (typing()) return false;
     if (open_ >= 0) {
         top_ = std::clamp(top_ - int(dir > 0 ? 1 : -1), 0, std::max(0, int(names_.size()) - rowsShown()));
         row_ = rowAt(x, y);

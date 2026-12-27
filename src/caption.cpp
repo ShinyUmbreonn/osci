@@ -103,7 +103,7 @@ void Caption::sync() {
 
 // cairo's simple text calls draw boxes for letters the font lacks, so ask for a font that
 // has them all. The systems' own font code substitutes elsewhere.
-static std::string fontFor([[maybe_unused]] const std::string& s) {
+std::string fontFor([[maybe_unused]] const std::string& s) {
 #if defined(_WIN32)
     return "Segoe UI";
 #elif defined(__APPLE__)

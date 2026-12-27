@@ -72,7 +72,8 @@ public:
     }
     void undo();
     void clearDrawing();
-    void saveDrawing();     // to ~/Music/osci, as a sound file that also remembers its strokes
+    void saveDrawing();     // asks for a name first if there is a keyboard
+    void saveDrawing(const std::string& name);  // to ~/Music/osci, as a sound file that also remembers its strokes
     bool loadDrawing(const std::string& name);
     static std::vector<std::string> savedDrawings();  // newest first
     void writeStrokes(std::ostream&) const;
@@ -108,6 +109,7 @@ private:
     std::string recText_;
     void record(const std::vector<Frame>& in, int rate);
     void replace(std::vector<std::vector<Frame>> s);
+    std::string drawingName_;  // last saved or loaded, to suggest the next name from
     std::string message_, photoPath_;
     double messageUntil_ = 0;
     Theme shown_;           // the panel colours in use, whatever chose them

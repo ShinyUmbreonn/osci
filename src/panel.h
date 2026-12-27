@@ -43,7 +43,12 @@ public:
     void release();
     bool wheel(float x, float y, float dir, bool fine);
     bool picking() const { return open_ >= 0 && items_[size_t(open_)].kind == Color; }
-    void type(const std::string& s);      // hex digits, while picking
+    // Asks for a line of text below the button being pressed; done() runs on Enter.
+    void ask(const std::string& suggestion, std::function<void(const std::string&)> done);
+    bool asking() const { return open_ >= 0 && items_[size_t(open_)].kind == Button; }
+    bool typing() const { return picking() || asking(); }
+    void type(const std::string& s);      // while typing()
+    void enter();
     void backspace();
     bool keyboard = false;                // whether anyone calls type()
     const int* letters = nullptr;         // letter case: Theme::Title and so on
@@ -85,7 +90,11 @@ private:
     // The colour picker, open while open_ is a Color.
     static constexpr float PickH = 196, SquareH = 128;
     float pick_[3]{};
-    std::string hex_;
+    std::string hex_, line_;
+    std::function<void(const std::string&)> done_;
+    int pressed_ = -1;
+    static constexpr float AskH = 54;
+    void paintAsk();
     bool fresh_ = true;                   // the next digit starts a new code
     int grab_ = 0;                        // 1: the square, 2: the hue strip
     void paintPicker();

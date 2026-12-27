@@ -3,6 +3,9 @@
 #pragma once
 #include <string>
 
+// A font for cairo's simple text calls that has all of these letters.
+std::string fontFor(const std::string& text);
+
 class Caption {
 public:
     static constexpr int W = 1600, H = 1280;  // texture covering the faceplate

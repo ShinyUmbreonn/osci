@@ -175,15 +175,46 @@ static fs::path drawingDir() {
     return homeDir() / "Music" / "osci";
 }
 
+// File names in UTF-8, on Windows too.
+static fs::path drawingPath(const std::string& name) { return drawingDir() / fs::path(std::u8string(name.begin(), name.end()) + u8".wav"); }
+static std::string nameOf(const fs::path& p) { auto s = p.stem().u8string(); return std::string(s.begin(), s.end()); }
+
+// What every system takes as a file name.
+static std::string fileName(std::string s) {
+    std::erase_if(s, [](char c) { return (static_cast<unsigned char>(c) < 0x20) || strchr("/\\:*?\"<>|", c); });
+    if (s.size() > 120) {
+        size_t n = 120;
+        while (n && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) n--;
+        s.resize(n);
+    }
+    const size_t a = s.find_first_not_of(" ."), b = s.find_last_not_of(" .");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+// The name itself, or with a number if it is taken: saving never replaces a drawing.
+static std::string freeName(std::string base) {
+    std::error_code ec;
+    if (!base.empty() && !fs::exists(drawingPath(base), ec)) return base;
+    int n = 2;
+    if (base.empty()) base = "drawing", n = 1;
+    else if (size_t at = base.find_last_not_of("0123456789"); at != std::string::npos && at > 0 && at + 1 < base.size() && base[at] == ' ') base.resize(at);
+    while (fs::exists(drawingPath(base + " " + std::to_string(n)), ec)) n++;
+    return base + " " + std::to_string(n);
+}
+
+void Scope::saveDrawing() {
+    if (strokes.empty()) return say("nothing drawn yet");
+    if (!panel.keyboard) return saveDrawing("");
+    panel.ask(freeName(drawingName_), [this](const std::string& name) { saveDrawing(name); });
+}
+
 // Two seconds of the figure as 192 kHz stereo, which loops without a seam. The strokes
 // travel in a chunk of their own, which other programs skip.
-void Scope::saveDrawing() {
+void Scope::saveDrawing(const std::string& wanted) {
     if (strokes.empty()) return say("nothing drawn yet");
     std::error_code ec;
     fs::create_directories(drawingDir(), ec);
-    int n = 1;
-    while (fs::exists(drawingDir() / ("drawing " + std::to_string(n) + ".wav"))) n++;
-    const std::string name = "drawing " + std::to_string(n);
+    const std::string name = freeName(fileName(wanted));
 
     std::ostringstream t;
     t.imbue(std::locale::classic());
@@ -196,7 +227,7 @@ void Scope::saveDrawing() {
     std::vector<float> data;
     for (int i = 0; i < 120; i++) for (auto& f : loop) data.push_back(f.l * .8f / peak), data.push_back(f.r * .8f / peak);
 
-    std::ofstream f(drawingDir() / (name + ".wav"), std::ios::binary);
+    std::ofstream f(drawingPath(name), std::ios::binary);
     auto u32 = [&](size_t v) { uint32_t x = uint32_t(v); f.write(reinterpret_cast<char*>(&x), 4); };
     auto u16 = [&](unsigned v) { uint16_t x = uint16_t(v); f.write(reinterpret_cast<char*>(&x), 2); };
     const size_t bytes = data.size() * 4;
@@ -205,6 +236,7 @@ void Scope::saveDrawing() {
     f.write("osci", 4); u32(text.size()); f.write(text.data(), std::streamsize(text.size()));
     f.write("data", 4); u32(bytes); f.write(reinterpret_cast<char*>(data.data()), std::streamsize(bytes));
     f.close();
+    if (f) drawingName_ = name;
     say(f ? "saved " + name : "couldn't save the drawing");
 }
 
@@ -229,7 +261,7 @@ std::vector<std::string> Scope::savedDrawings() {
     std::vector<std::pair<fs::file_time_type, std::string>> v;
     std::error_code ec;
     for (auto& e : fs::directory_iterator(drawingDir(), ec))
-        if (e.path().extension() == ".wav" && !strokeChunk(e.path()).empty()) v.push_back({e.last_write_time(ec), e.path().stem().string()});
+        if (e.path().extension() == ".wav" && !strokeChunk(e.path()).empty()) v.push_back({e.last_write_time(ec), nameOf(e.path())});
     std::sort(v.rbegin(), v.rend());
     std::vector<std::string> names;
     for (auto& [t, n] : v) names.push_back(n);
@@ -244,10 +276,11 @@ void Scope::replace(std::vector<std::vector<Frame>> s) {
 }
 
 bool Scope::loadDrawing(const std::string& name) {
-    auto s = readStrokes(strokeChunk(drawingDir() / (name + ".wav")));
+    auto s = readStrokes(strokeChunk(drawingPath(name)));
     if (s.empty()) return say("can't read " + name), false;
     replace(std::move(s));
     startDraw();
+    drawingName_ = name;
     say("loaded " + name);
     return true;
 }
@@ -298,6 +331,7 @@ void Scope::undo() {
 }
 void Scope::clearDrawing() {
     replace({});
+    drawingName_.clear();
 }
 
 void Scope::fit() {
