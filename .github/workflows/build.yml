@@ -72,7 +72,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: { merge-multiple: true }
+        with: { pattern: "*windows*", merge-multiple: true }
       - shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
@@ -160,7 +160,7 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/download-artifact@v4
-        with: { name: osci-macos }
+        with: { pattern: "*mac*", name: osci-macos }
       - uses: actions/download-artifact@v4
         with: { name: mac-test }
       - env: { GH_TOKEN: "${{ github.token }}" }
