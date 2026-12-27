@@ -260,7 +260,7 @@ private:
                 auto* msg = scope.message();
                 std::string s = scope.hold ? "HOLD" : !test ? (ok ? "LIVE" : "NO SIGNAL") : !scope.drawMode() ? "TEST SIGNAL" :
                                 scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING";
-                scope.panel.setStatus(s, msg ? *msg : fmt("%.1f kHz", rate / 1e3) + fmt("   %.0f fps", fpsN / (t - fpsT)), ok);
+                scope.panel.setStatus(scope.panel.cased(s), msg ? *msg : fmt("%.1f kHz", rate / 1e3) + fmt("   %.0f fps", fpsN / (t - fpsT)), ok);
                 fpsT = t;
                 fpsN = 0;
             }

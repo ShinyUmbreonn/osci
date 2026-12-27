@@ -171,6 +171,7 @@ int main(int argc, char** argv) {
     };
     auto toggleFull = [&] { SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); };
 
+    panel.keyboard = true;
     panel.section("INPUT", 1);
     panel.select("SOURCE", &st.source, {"PLAYING NOW", "MICROPHONE", "TEST SIGNAL", "FILE"});
     {
@@ -241,7 +242,7 @@ int main(int argc, char** argv) {
         bool file = st.source == 3;
         bool ok = st.source == 2 || file || audio.live();
         int rate = file ? player.rate() : st.source != 2 ? audio.rate() : Generator::Rate;
-        panel.setStatus(file ? "FILE" : st.source == 2 ? "TEST SIGNAL" : ok ? "LIVE" : "NO SIGNAL", fmt("%.1f kHz", rate / 1e3), ok);
+        panel.setStatus(panel.cased(file ? "FILE" : st.source == 2 ? "TEST SIGNAL" : ok ? "LIVE" : "NO SIGNAL"), fmt("%.1f kHz", rate / 1e3), ok);
         Offscreen o(winW, winH);
         scope.draw(int(o.fbo), true);
         glFinish();
@@ -295,8 +296,20 @@ int main(int argc, char** argv) {
                 break;
             case SDL_EVENT_TEXT_INPUT:
                 if (scope.caption.typing) scope.caption.type(e.text.text);
+                else panel.type(e.text.text);
                 break;
             case SDL_EVENT_KEY_DOWN: {
+                if (panel.picking() && !scope.caption.typing) {
+                    const SDL_Keycode key = e.key.key;
+                    if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_ESCAPE) panel.close();
+                    else if (key == SDLK_BACKSPACE) panel.backspace();
+                    else if (key == SDLK_V && (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
+                        char* clip = SDL_GetClipboardText();
+                        panel.type(clip ? clip : "");
+                        SDL_free(clip);
+                    }
+                    break;
+                }
                 if (scope.caption.typing) {
                     const SDL_Keycode key = e.key.key;
                     const bool enter = key == SDLK_RETURN || key == SDLK_KP_ENTER;
@@ -361,7 +374,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (scope.caption.typing != SDL_TextInputActive(win)) scope.caption.typing ? SDL_StartTextInput(win) : SDL_StopTextInput(win);
+        if (const bool keys = scope.caption.typing || panel.picking(); keys != SDL_TextInputActive(win)) keys ? SDL_StartTextInput(win) : SDL_StopTextInput(win);
         if (!fresh) scope.caption.sync();
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);
@@ -397,12 +410,12 @@ int main(int argc, char** argv) {
             if (t - fpsT >= .5) { fps = fpsN / (t - fpsT); fpsN = 0; fpsT = t; }
             bool test = st.source == 2, file = st.source == 3, ok = test || (file ? player.isOpen() : audio.live());
             auto clock = [](double s) { char c[32]; snprintf(c, sizeof c, "%d:%02d", int(s) / 60, int(s) % 60); return std::string(c); };
-            std::string a = test ? (!scope.drawMode() ? "TEST SIGNAL" : scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING") :
-                            file ? (ok ? fs::path(files[track]).stem().string() : "PRESS O OR DROP A FILE") : !audio.error().empty() ? audio.error() : ok ? "LIVE" : "NO SIGNAL";
+            std::string a = test ? panel.cased(!scope.drawMode() ? "TEST SIGNAL" : scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING") :
+                            file ? (ok ? fs::path(files[track]).stem().string() : panel.cased("PRESS O OR DROP A FILE")) : !audio.error().empty() ? audio.error() : panel.cased(ok ? "LIVE" : "NO SIGNAL");
             std::string b = fmt("%.1f kHz", (test ? Generator::Rate : file ? player.rate() : audio.rate()) / 1e3) +
                             (file && ok ? "   " + clock(player.position()) + " / " + clock(player.duration()) : "") + fmt("   %.0f fps", fps);
             if (auto* msg = scope.message()) b = *msg;
-            panel.setStatus(hold ? (file ? "PAUSED" : "HOLD") : a, b, ok);
+            panel.setStatus(hold ? panel.cased(file ? "PAUSED" : "HOLD") : a, b, ok);
         }
     }
     scope.caption.typing = false;

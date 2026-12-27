@@ -14,8 +14,26 @@
 struct Theme {
     enum { Stock, Auto, Custom };
     int mode = Stock;
+    enum { Title, Sentence, Upper, Lower };
+    int letters = Lower;
     float back[3] = {.585f, .25f, .157f}, accent[3] = {.1135f, .495f, .95f};
 };
+
+inline void rgbOf(const float* hsv, double* rgb) {
+    for (int i = 0; i < 3; i++) {
+        const float k = std::fmod(float(5 - 2 * i) + hsv[0] * 6, 6.f);
+        rgb[i] = hsv[2] - hsv[2] * hsv[1] * std::clamp(std::min(k, 4 - k), 0.f, 1.f);
+    }
+}
+inline void hsvOf(const double* c, float* hsv) {  // greys keep the hue that was there
+    const double top = std::max({c[0], c[1], c[2]}), d = top - std::min({c[0], c[1], c[2]});
+    if (d > 1e-6) {
+        double h = top == c[0] ? (c[1] - c[2]) / d : top == c[1] ? 2 + (c[2] - c[0]) / d : 4 + (c[0] - c[1]) / d;
+        hsv[0] = float((h < 0 ? h + 6 : h) / 6);
+    }
+    hsv[1] = top > 0 ? float(d / top) : 0;
+    hsv[2] = float(top);
+}
 
 struct Settings {
     Theme ui;
@@ -32,12 +50,12 @@ struct Settings {
         f("intensity", intensity); f("brightness", bright); f("focus", focus); f("astig", astig); f("rotation", rot); f("persist", persist);
         f("halo", halo); f("scale", scale); f("room", room); f("bend", bend);
         f("time", timeDiv); f("3d", d3); f("depth", depth); f("spin", spin);
-        f("theme", ui.mode); f("backHue", ui.back[0]); f("backTint", ui.back[1]); f("backLight", ui.back[2]);
+        f("theme", ui.mode); f("letters", ui.letters); f("backHue", ui.back[0]); f("backTint", ui.back[1]); f("backLight", ui.back[2]);
         f("accentHue", ui.accent[0]); f("accentTint", ui.accent[1]); f("accentLight", ui.accent[2]);
     }
     void clamp() {
         auto c = [](int& v, int n) { v = std::clamp(v, 0, n - 1); };
-        c(source, 4); c(pattern, Generator::Count); c(mode, 4); c(tube, 3); c(drive, 2); c(phosphor, kPhosphorCount); c(filter, 5); c(ui.mode, 3);
+        c(source, 4); c(pattern, Generator::Count); c(mode, 4); c(tube, 3); c(drive, 2); c(phosphor, kPhosphorCount); c(filter, 5); c(ui.mode, 3); c(ui.letters, 4);
         for (float* v : {&gain, &posX, &posY, &bw, &intensity, &bright, &focus, &astig, &rot, &persist, &halo, &scale, &room, &bend, &timeDiv, &depth, &spin,
                          &ui.back[0], &ui.back[1], &ui.back[2], &ui.accent[0], &ui.accent[1], &ui.accent[2]})
             *v = std::isfinite(*v) ? std::clamp(*v, 0.f, 1.f) : .5f;

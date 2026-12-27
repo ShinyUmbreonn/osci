@@ -141,7 +141,7 @@ const std::string* Scope::message() {
     if (!rec_.active()) return nullptr;
     char b[32];
     snprintf(b, sizeof b, "REC  %d:%02d", int(rec_.time()) / 60, int(rec_.time()) % 60);
-    recText_ = b;
+    recText_ = panel.cased(b);
     return &recText_;
 }
 
@@ -306,13 +306,6 @@ void Scope::fit() {
     st.posX = st.posY = .5f;
 }
 
-static void hsv(float h, float s, float v, double* c) {
-    for (int i = 0; i < 3; i++) {
-        const float k = std::fmod(float(5 - 2 * i) + h * 6, 6.f);
-        c[i] = v - v * s * std::clamp(std::min(k, 4 - k), 0.f, 1.f);
-    }
-}
-
 void Scope::addControls(std::function<void()> openFile) {
     panel.button("DRAW", [this] { startDraw(); });
     panel.button("UNDO", [this] { undo(); });
@@ -385,30 +378,34 @@ void Scope::addControls(std::function<void()> openFile) {
     panel.page(1);
     panel.section("THEME", 0);
     panel.select("COLORS", &st.ui.mode, {"STOCK", "AUTO", "CUSTOM"}, [this] {
-        static const char* n[] = {"slate and amber", "follows the beam and the filter", "yours, from the sliders below"};
+        static const char* n[] = {"slate and amber", "follows the beam and the filter", "click a color to change it"};
         return std::string(n[st.ui.mode]);
     });
-    auto strips = [this](const char* title, float* v, const float* def, float shown) {
-        panel.section(title);
-        auto lit = [this] { return st.ui.mode == Theme::Custom; };
-        auto touched = [this] { st.ui.mode = Theme::Custom; };
-        panel.slider("HUE", v, def[0], [](float t, double* c) { hsv(t, .8f, .9f, c); }, lit, touched);
-        panel.slider("TINT", v + 1, def[1], [v, shown](float t, double* c) { hsv(v[0], t, std::max(shown, v[2]), c); }, lit, touched);
-        panel.slider("LIGHT", v + 2, def[2], [v](float t, double* c) { hsv(v[0], v[1], t, c); }, lit, touched);
+    auto color = [this](const char* label, int which) {
+        panel.color(label, [this, which](float* v) { std::copy_n(which ? shown_.accent : shown_.back, 3, v); },
+                    [this, which](const float* v) {
+                        if (st.ui.mode != Theme::Custom) shown_.mode = Theme::Custom, shown_.letters = st.ui.letters, st.ui = shown_;
+                        std::copy_n(v, 3, which ? st.ui.accent : st.ui.back);
+                        paintTheme();
+                    });
     };
-    static const Theme stock;
-    strips("BACKGROUND", st.ui.back, stock.back, .6f);
-    strips("HIGHLIGHTS", st.ui.accent, stock.accent, .6f);
+    color("BACKGROUND", 0);
+    color("HIGHLIGHTS", 1);
+    panel.section("TEXT");
+    panel.select("LETTERS", &st.ui.letters, {"Title Case", "Sentence case", "SCREAMING", "its just an oscilloscope"});
+    panel.letters = &st.ui.letters;
     panel.page(0);
 }
 
 void Scope::paintTheme() {
-    double back[3], accent[3];
-    if (st.ui.mode == Theme::Stock) return panel.colors(nullptr, nullptr);
+    double back[3] = {.118, .137, .157}, accent[3] = {.95, .80, .48};
     if (st.ui.mode == Theme::Custom) {
-        hsv(st.ui.back[0], st.ui.back[1], st.ui.back[2], back);
-        hsv(st.ui.accent[0], st.ui.accent[1], st.ui.accent[2], accent);
-    } else {  // the filter, dark, and the beam as seen through it
+        rgbOf(st.ui.back, back);
+        rgbOf(st.ui.accent, accent);
+        shown_ = st.ui;  // as it is: greys have no hue to work back from
+        return panel.colors(back, accent);
+    }
+    if (st.ui.mode == Theme::Auto) {  // the filter, dark, and the beam as seen through it
         float beam[3];
         beamColor(st.phosphor, beam);
         const float* f = kFilterColors[st.filter];
@@ -419,7 +416,9 @@ void Scope::paintTheme() {
             accent[i] = std::pow(std::max(0.f, beam[i] * f[i] / top), 1 / 2.2);
         }
     }
-    panel.colors(back, accent);
+    hsvOf(back, shown_.back);
+    hsvOf(accent, shown_.accent);
+    st.ui.mode == Theme::Stock ? panel.colors(nullptr, nullptr) : panel.colors(back, accent);
 }
 
 void Scope::layout(int w, int h) {
@@ -517,7 +516,7 @@ bool Scope::move(float x, float y, float dy, bool fine) {
         depth_.yaw += dx * .008f;
         depth_.pitch = std::clamp(depth_.pitch + ty * .008f, -1.5f, 1.5f);
     } else if (drawing_ && !strokes.empty()) drawTo(x, y);
-    else if (dragging_) panel.drag(x - float(pw - panelW), dy, fine);
+    else if (dragging_) panel.drag(x - float(pw - panelW), y, dy, fine);
     else {
         if (st.panel) panel.hover(x - float(pw - panelW), y);
         return false;

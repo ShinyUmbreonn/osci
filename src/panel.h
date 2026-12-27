@@ -15,8 +15,8 @@ public:
     // to: the page that an arrow at the end of the line leads to, if any.
     void section(const char* title, int to = -1);
     void page(int n);         // what follows goes on this page
-    // A colour strip. ramp(t, rgb) is its colour at 0..1; touched() runs when it is used.
-    void slider(const char* label, float* v, float def, std::function<void(float, double*)> ramp, std::function<bool()> lit, std::function<void()> touched);
+    // A colour as hex code, with a picker. get and set use hue, saturation and value.
+    void color(const char* label, std::function<void(float*)> get, std::function<void(const float*)> set);
     void knob(const char* label, float* v, float def, std::function<std::string()> text);
     // A second job for the last knob, while when() holds.
     void alt(const char* label, float* v, float def, std::function<std::string()> text, std::function<bool()> when);
@@ -39,15 +39,21 @@ public:
 
     // Coordinates in panel pixels. Return true when a setting changed.
     bool press(float x, float y, int clicks);
-    bool drag(float x, float dy, bool fine);
+    bool drag(float x, float y, float dy, bool fine);
     void release();
     bool wheel(float x, float y, float dir, bool fine);
+    bool picking() const { return open_ >= 0 && items_[size_t(open_)].kind == Color; }
+    void type(const std::string& s);      // hex digits, while picking
+    void backspace();
+    bool keyboard = false;                // whether anyone calls type()
+    const int* letters = nullptr;         // letter case: Theme::Title and so on
+    std::string cased(const std::string&) const;
     const char* suffix = "";  // small print after the name
     bool close() { return open_ >= 0 && (open_ = -1, dirtyAll_ = true); }  // an open menu
     void hover(float x, float y);
 
 private:
-    enum Kind { Section, Slider, Knob, Select, Toggle, Button, Menu };
+    enum Kind { Section, Color, Knob, Select, Toggle, Button, Menu };
     struct Role {
         const char* label;
         float* f;
@@ -70,13 +76,21 @@ private:
         std::function<std::vector<std::string>()> list;
         std::function<void(const std::string&)> pick;
         int page = 0, to = -1;
-        std::function<void(float, double*)> ramp;
-        std::function<bool()> lit;
+        std::function<void(float*)> get;
+        std::function<void(const float*)> set;
     };
     int page_ = 0, shown_ = 0;            // being filled, on view
     double tone_[Tones][3];
     void use(Tone t, double a = 1);
-    void slide(Item&, float x);
+    // The colour picker, open while open_ is a Color.
+    static constexpr float PickH = 196, SquareH = 128;
+    float pick_[3]{};
+    std::string hex_;
+    bool fresh_ = true;                   // the next digit starts a new code
+    int grab_ = 0;                        // 1: the square, 2: the hue strip
+    void paintPicker();
+    void pickAt(float x, float y);
+    void picked();
     void add(Item k) { k.page = page_; items_.push_back(std::move(k)); }
     static constexpr float RowH = 22;
     static constexpr int MaxRows = 14;
