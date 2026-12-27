@@ -341,7 +341,7 @@ void Scope::fit() {
     st.posX = st.posY = .5f;
 }
 
-void Scope::addControls(std::function<void()> openFile) {
+void Scope::addControls(std::function<void()> openFile, std::function<void()> more) {
     panel.button("DRAW", [this] { startDraw(); });
     panel.button("UNDO", [this] { undo(); });
     panel.button("CLEAR", [this] { clearDrawing(); });
@@ -431,6 +431,7 @@ void Scope::addControls(std::function<void()> openFile) {
     panel.select("STYLE", &st.ui.style, {"DEFAULT", "REGULAR", "BOLD", "ITALIC", "BOLD ITALIC"});
     panel.select("LETTERS", &st.ui.letters, {"Title Case", "Sentence case", "SCREAMING", "its just an oscilloscope"});
     panel.letters = &st.ui.letters;
+    if (more) more();
 
     panel.page(2);  // on view while the text behind the beam is being edited
     panel.section("TEXT", 0);
@@ -552,6 +553,14 @@ void Scope::step(const std::vector<Frame>& in, int rate, double dt) {
         say(writePng(photoPath_, tube_.w, tube_.h, o.fbo) ? "saved " + fs::path(photoPath_).filename().string() : "photo failed");
         photoPath_.clear();
     }
+}
+
+float Scope::divs(float px) const {
+    if (!tube_.w) return 1;
+    float x0, y0, x1, y1;
+    Crt::aim(.5f, .5f, st.crt(), x0, y0);
+    Crt::aim(.5f + px / float(tube_.w), .5f, st.crt(), x1, y1);
+    return std::hypot(x1 - x0, y1 - y0);
 }
 
 Frame Scope::signalAt(float px, float py) const {

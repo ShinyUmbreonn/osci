@@ -1,0 +1,100 @@
+// Makes a song draw a picture or a 3D model. The lines are joined into one path; the beam runs
+// along it many times a second, and the song pushes it back and forth on the way: moving along
+// a line does not blur it.
+#pragma once
+#include "audio.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+struct Dot { float x = 0, y = 0, z = 0; };  // -1..1, y up, z towards the viewer
+using Line = std::vector<Dot>;
+
+// An edge between two faces, or a loose line.
+struct Edge {
+    Dot a, b;
+    Dot n[2];                             // which way its faces look, if they are known
+    int faces = 0;
+    float weight = 1;                     // brightness
+};
+
+// All edges of an OBJ or STL model, scaled to a ball of radius 1.
+std::vector<Edge> loadModel(const std::string& path, std::string& error);
+
+// Everything the beam may touch: points spread evenly over all the lines, in random order.
+struct Chain;
+struct Path {
+    using Dash = std::array<Dot, 4>;
+    std::vector<float> x, y, z;           // where
+    std::vector<Dash> dash;               // the bit of line drawn there
+    std::vector<uint32_t> edge;           // for models: the edge each point belongs to
+    std::vector<Edge> edges;
+    Dot middle;                           // their mean: where the beam rests on average
+    float radius = 0;                     // of the ball around it all
+    explicit Path(const std::vector<Line>& lines);
+    explicit Path(std::vector<Edge> model);
+    size_t size() const { return x.size(); }
+
+private:
+    void lay(const std::vector<Chain>& chains, double step);
+};
+
+// The beam hops to another point of the picture about 192000 times a second. Each time it takes
+// the one that brings the average position closest to the song, and what it misses is made up for
+// by the next hops. That pushes the picture's own noise above what can be heard: the signal is on
+// the lines at every moment, and yet it sounds like the song.
+class Morph {
+public:
+    static constexpr float Scale = .85f;  // of the picture
+    std::atomic<float> amount{.3f};       // 0: evenly lit picture, 1: cleanest song
+    std::atomic<float> spin{0};           // turns per second
+    std::atomic<float> tilt{0};           // radians
+    void set(std::shared_ptr<const Path> p) { std::lock_guard g(lock_); next_ = std::move(p); }
+    std::shared_ptr<const Path> path() { std::lock_guard g(lock_); return next_; }
+    bool active() { return path() != nullptr; }
+
+    std::atomic<bool> solid{true};        // hides the back of a model
+
+    // The beam's signal needs a rate this many times the song's. Files get by with less.
+    static int factor(int rate, bool file = false);
+    void start(int rate, bool file = false);
+    // song: n frames. beam: n * factor. heard: what of the beam's signal ears can hear, n frames,
+    // so that no tweeter has to deal with the rest.
+    void run(const Frame* song, size_t n, Frame* beam, Frame* heard);
+
+private:
+    static constexpr int Taps = 32, Block = 1024, Low = 192;
+    int hold_ = 4;                        // samples spent on each point
+    std::mutex lock_;
+    std::shared_ptr<const Path> next_, path_;
+    int rate_ = 48000, hops_ = 2;         // hops per frame of the song
+    float shape_[Taps + 1]{}, low_[Low]{};
+    float ex_[Taps]{}, ey_[Taps]{};       // latest misses
+    float px_[Low]{}, py_[Low]{};         // latest positions
+    unsigned at_ = 0, ago_ = 0;
+    Frame past_[4]{};
+    float env_ = 0, dcx_ = 0, dcy_ = 0, loud_ = 1;
+    double turn_ = 0;
+    // The points as seen now, block by block.
+    std::vector<float> sx_, sy_, seen_;
+    std::vector<unsigned> drawn_;
+    size_t block_ = 0;
+    float cost_[Block]{};
+    unsigned hop_ = 0;
+    float cx_ = 0, cy_ = 0, ux_ = .7071f, uy_ = .7071f, a1_ = 0, a2_ = 0;  // middle, longer axis, room along both
+    float ca_ = 1, sa_ = 0, ct_ = 1, st_ = 0, fit_ = 1;
+    bool flat_ = true, culled_ = false;
+    std::vector<uint8_t> hidden_;         // per edge
+    void cull();
+    Dot show(Dot d) const;
+    void project(size_t block);
+    void measure();
+};
+
+// Writes the whole song, drawing, as a sound file. Settings are taken from the given one.
+bool saveMorph(const std::string& song, Morph& like, const std::string& to, std::string& error);

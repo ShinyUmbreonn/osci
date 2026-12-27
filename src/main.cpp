@@ -1,5 +1,6 @@
 // osci - live XY oscilloscope
 #include "strip.h"
+#include "tracer.h"
 #include "audio.h"
 #include "player.h"
 #include "scope.h"
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -34,6 +36,7 @@ static void usage() {
          "  Tab panel   F fullscreen   Space hold   P photo   R record video   W wave / XY   V 3D (experimental)   E erase   K keep (storage screen)   G phosphor   T tube\n"
          "  S source    1-5 test patterns   7 pong   D draw on the screen   Z undo stroke   J show lines joining strokes   M hear test pattern   6 Tek 5103N look   A fit   X/Y invert   arrows gain, intensity (Shift: brightness)   0 reset   Ctrl+Q quit\n"
          "  O open files   [ ] seek 5 s   N / B next, previous file   buttons, seek bar and volume are under the tube\n"
+         "  Second page: a song can draw a picture you trace, or a 3D model (OBJ, STL). Either can be dropped on the window or named like a song.\n"
          "  Plays FLAC, WAV, AIFF, OGG, Opus and MP3; files can also be dropped on the window.");
 }
 
@@ -116,7 +119,7 @@ int main(int argc, char** argv) {
     }
     st.clamp();
 
-    SDL_SetAppMetadata("osci", "0.2.6", "osci");
+    SDL_SetAppMetadata("osci", "0.3.0", "osci");
     if (!shot.empty()) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
@@ -162,10 +165,57 @@ int main(int argc, char** argv) {
         panel.invalidate();
         return false;
     };
+    // --- a song that draws a picture or a model
+    Tracer tracer;
+    bool morphing = true;                 // the switch; it takes a picture or model, too
+    std::vector<Edge> model;
+    bool solid = true;
+    std::string figure;                   // name of what is being drawn
+    float morphK = .3f, spinK = .5f, tiltK = .5f;
+    std::future<std::string> saving;
+    auto usePath = [&] {
+        auto p = !morphing ? nullptr : model.empty() ? std::make_shared<const Path>(tracer.lines()) : std::make_shared<const Path>(model);
+        player.draw(p && p->size() ? p : nullptr);
+    };
+    auto extension = [](const std::string& f) {
+        std::string e = f.substr(std::min(f.size(), f.find_last_of('.')));
+        for (char& c : e) c = char(tolower(static_cast<unsigned char>(c)));
+        return e;
+    };
+    // Sorts out what kind of file it is. Songs are left in the list.
+    auto openFigures = [&](std::vector<std::string>& list) {
+        std::erase_if(list, [&](const std::string& f) {
+            const std::string e = extension(f);
+            const bool shape = e == ".obj" || e == ".stl", photo = e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".bmp" || e == ".gif" || e == ".tga";
+            if (!shape && !photo) return false;
+            std::string error;
+            if (shape) {
+                auto edges = loadModel(f, error);
+                if (!edges.empty()) {
+                    model = std::move(edges);
+                    figure = fs::path(f).stem().string();
+                    tracer.on = false;
+                    if (spinK == .5f) spinK = .6f;
+                    if (tiltK == .5f) tiltK = .6f;
+                }
+            } else if (tracer.load(f, error)) {
+                model.clear();
+                figure = tracer.name();
+                spinK = tiltK = .5f;
+                tracer.on = tracer.empty();
+                if (tracer.on) st.panel = true, panel.show(1);
+            }
+            if (!error.empty()) fprintf(stderr, "osci: %s: %s\n", f.c_str(), error.c_str()), scope.say(error);
+            else if (morphing = true; !tracer.on && st.source != 3) scope.say("now pick a song");
+            usePath();
+            panel.invalidate();
+            return true;
+        });
+    };
+
     // The picker answers on another thread, so it hands the list over as an event.
     const Uint32 evFiles = SDL_RegisterEvents(1);
-    auto openDialog = [&] {
-        static const SDL_DialogFileFilter filters[] = {{"Audio", "wav;flac;aiff;aif;ogg;opus;mp3;w64;caf;au"}, {"All files", "*"}};
+    auto openKind = [&](const SDL_DialogFileFilter* filters, int n) {
         SDL_ShowOpenFileDialog([](void* ev, const char* const* list, int) {
             if (!list || !*list) {
                 if (!list) fprintf(stderr, "osci: file picker: %s\n", SDL_GetError());
@@ -178,7 +228,42 @@ int main(int argc, char** argv) {
             e.type = Uint32(reinterpret_cast<uintptr_t>(ev));
             e.user.data1 = v;
             if (!SDL_PushEvent(&e)) delete v;
-        }, reinterpret_cast<void*>(uintptr_t(evFiles)), win, filters, 2, nullptr, true);
+        }, reinterpret_cast<void*>(uintptr_t(evFiles)), win, filters, n, nullptr, true);
+    };
+    auto openDialog = [&] {
+        static const SDL_DialogFileFilter k[] = {{"Audio", "wav;flac;aiff;aif;ogg;opus;mp3;w64;caf;au"}, {"All files", "*"}};
+        openKind(k, 2);
+    };
+    auto openPicture = [&] {
+        static const SDL_DialogFileFilter k[] = {{"Pictures", "png;jpg;jpeg;bmp;gif;tga"}};
+        openKind(k, 1);
+    };
+    auto openModel = [&] {
+        static const SDL_DialogFileFilter k[] = {{"3D models", "obj;stl"}};
+        openKind(k, 1);
+    };
+    auto play = [&](std::vector<std::string>& list) {
+        openFigures(list);
+        if (!list.empty()) files.swap(list), playTrack(0);
+        list.clear();
+    };
+    auto saveSong = [&] {
+        if (saving.valid()) return scope.say("still saving");
+        if (files.empty() || !player.morph.active()) return scope.say(files.empty() ? "pick a song first" : "nothing to draw yet");
+        const fs::path dir = homeDir() / "Music" / "osci";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        const std::string name = fs::path(files[track]).stem().string() + " draws " + figure;
+        fs::path to;
+        for (int i = 1; i == 1 || fs::exists(to, ec); i++) to = dir / (name + (i > 1 ? " " + std::to_string(i) : "") + ".flac");
+        scope.say("saving");
+        auto like = std::make_shared<Morph>();
+        like->amount = player.morph.amount.load(); like->spin = player.morph.spin.load(); like->tilt = player.morph.tilt.load(); like->solid = solid;
+        like->set(player.morph.path());
+        saving = std::async(std::launch::async, [song = files[track], like, to] {
+            std::string error;
+            return saveMorph(song, *like, to.string(), error) ? "saved " + to.filename().string() : error;
+        });
     };
     auto toggleFull = [&] { SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); };
 
@@ -191,10 +276,59 @@ int main(int argc, char** argv) {
     }
     panel.toggle("PLAY PATTERN ON SPEAKERS", &sound);
     panel.endRow();
-    scope.addControls(openDialog);
+    scope.addControls(openDialog, [&] {
+        panel.section("A SONG THAT DRAWS");
+        panel.button("SONG", openDialog);
+        panel.button("PICTURE", openPicture);
+        panel.button("3D MODEL", openModel);
+        panel.endRow();
+        panel.toggle("TRACE", &tracer.on);
+        panel.toggle("ON", &morphing);
+        panel.toggle("SOLID", &solid);
+        panel.button("SAVE", saveSong);
+        panel.endRow();
+        panel.knob("MORPH", &morphK, .3f, [&] { return morphK <= 0 ? std::string("PICTURE") : morphK >= 1 ? std::string("SONG") : fmt("%.0f %%", morphK * 100); });
+        panel.knob("SPIN", &spinK, .5f, [&] { return player.morph.spin == 0 ? std::string("STILL") : fmt("%+.2f/s", player.morph.spin); }, true);
+        panel.knob("TILT", &tiltK, .5f, [&] { return fmt("%+.0f°", player.morph.tilt * 57.29578); }, true);
+        panel.section("TRACING");
+        panel.select("TOOL", &tracer.tool, {"LINES", "CURVES"}, [&] {
+            return std::string(!tracer.loaded() ? "open a picture first" : tracer.drawing() ? "right click ends it" : "click to add points, drag to move them");
+        });
+        panel.knob("PICTURE", &tracer.opacity, .4f, [&] { return fmt("%.0f %%", tracer.opacity * 100); });
+        panel.endRow();
+        panel.button("UNDO", [&] { tracer.undo(); });
+        panel.button("CLEAR", [&] { tracer.clear(); });
+        panel.endRow();
+    });
+    bool morphWas = morphing, traceWas = false, drawWas = false;
+    // Every frame, before the signal is made.
+    auto figures = [&] {
+        player.morph.amount = morphK;
+        player.morph.solid = solid;
+        const float s = (spinK - .5f) * 2;
+        player.morph.spin = std::abs(s) < .03f ? 0 : s * std::abs(s);
+        player.morph.tilt = std::abs(tiltK - .5f) < .01f ? 0 : (tiltK - .5f) * 3.1415927f;
+        if (tracer.on && !traceWas && !tracer.loaded()) tracer.on = false, openPicture();
+        if (tracer.on && !traceWas && !model.empty()) model.clear(), figure = tracer.name(), spinK = tiltK = .5f, usePath();
+        if (tracer.on && st.panel && panel.shown() != 1) tracer.on = false;  // the page was left
+        if (!tracer.on) tracer.finish();
+        if (tracer.on != traceWas || tracer.drawing() != drawWas) panel.invalidate();
+        // While tracing the beam runs right under the traced lines.
+        float want = 1;
+        if (tracer.on && tracer.loaded() && player.morph.active() && st.source == 3) {
+            want = scope.divs(tracer.unit()) / st.divPerFS() / Morph::Scale;
+        }
+        st.zoom = std::isfinite(want) ? std::clamp(want, .05f, 50.f) : 1;
+        traceWas = tracer.on;
+        drawWas = tracer.drawing();
+        if (tracer.changed() || morphing != morphWas) usePath();
+        morphWas = morphing;
+        if (saving.valid() && saving.wait_for(std::chrono::seconds(0)) == std::future_status::ready) scope.say(saving.get());
+    };
 
     std::vector<Frame> in;
     auto simulate = [&](double dt) {
+        figures();
         // Switching the sound on selects the test signal; leaving the test signal switches it off.
         if (sound && !soundWas) st.source = 2;
         if (st.source != 2) sound = false;
@@ -229,9 +363,11 @@ int main(int argc, char** argv) {
         else if (file) player.read(dt, in);
         else if (st.source == 3) in.assign(size_t(dt * 48000), Frame{0, 0});
         else audio.read(dt, in);
-        scope.step(in, st.source == 2 ? Generator::Rate : file ? player.rate() : st.source == 3 ? 48000 : audio.rate(), dt);
+        scope.step(in, st.source == 2 ? Generator::Rate : file ? player.beamRate() : st.source == 3 ? 48000 : audio.rate(), dt);
     };
 
+    openFigures(files);
+    if (files.empty() && st.source == 3) st.source = 0;
     if (st.source == 3) {
         if (!playTrack(0) && !shot.empty()) return 1;
         if (startAt > 0) player.seek(startAt);
@@ -253,7 +389,7 @@ int main(int argc, char** argv) {
         }
         bool file = st.source == 3;
         bool ok = st.source == 2 || file || audio.live();
-        int rate = file ? player.rate() : st.source != 2 ? audio.rate() : Generator::Rate;
+        int rate = file ? player.beamRate() : st.source != 2 ? audio.rate() : Generator::Rate;
         panel.setStatus(panel.cased(file ? "FILE" : st.source == 2 ? "TEST SIGNAL" : ok ? "LIVE" : "NO SIGNAL"), fmt("%.1f kHz", rate / 1e3), ok);
         Offscreen o(winW, winH);
         scope.draw(int(o.fbo), true);
@@ -316,18 +452,22 @@ int main(int argc, char** argv) {
             case SDL_EVENT_QUIT: running = false; break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN: {
                 float x = e.button.x * den, y = e.button.y * den;
+                if (tracer.on && e.button.button == SDL_BUTTON_RIGHT && scope.overTube(x)) { tracer.finish(); break; }
                 if (e.button.button == SDL_BUTTON_RIGHT) scope.down(x, y, 1, true);
                 if (e.button.button != SDL_BUTTON_LEFT) break;
                 if (overStrip(x, y)) {
                     strip.press(x, stripY(y));
+                } else if (tracer.on && scope.overTube(x)) {
+                    if (!panel.close()) tracer.press(x, y, e.button.clicks);
                 } else if (!scope.down(x, y, e.button.clicks) && e.button.clicks == 2) toggleFull();
                 break;
             }
-            case SDL_EVENT_MOUSE_BUTTON_UP: strip.release(); scope.up(); break;
+            case SDL_EVENT_MOUSE_BUTTON_UP: strip.release(); tracer.release(); scope.up(); break;
             case SDL_EVENT_MOUSE_MOTION:
                 mouseMoved = now();
                 strip.hover(e.motion.x * den, stripOn ? stripY(e.motion.y * den) : -1);
                 if (strip.held()) strip.drag(e.motion.x * den);
+                else if (tracer.on && scope.overTube(e.motion.x * den) && (!panel.picking() || tracer.holding())) tracer.move(e.motion.x * den, e.motion.y * den);
                 else scope.move(e.motion.x * den, e.motion.y * den, e.motion.yrel * den, SDL_GetModState() & SDL_KMOD_SHIFT);
                 break;
             case SDL_EVENT_MOUSE_WHEEL: {
@@ -340,7 +480,7 @@ int main(int argc, char** argv) {
                 if (e.drop.data) dropped.push_back(e.drop.data);
                 break;
             case SDL_EVENT_DROP_COMPLETE:
-                if (!dropped.empty()) { files.swap(dropped); dropped.clear(); playTrack(0); }
+                if (!dropped.empty()) { play(dropped); }
                 break;
             case SDL_EVENT_TEXT_INPUT:
                 if (panel.typing()) panel.type(e.text.text);
@@ -372,6 +512,11 @@ int main(int argc, char** argv) {
                         SDL_free(clip);
                     }
                     break;
+                }
+                if (tracer.on) {
+                    const SDL_Keycode key = e.key.key;
+                    if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_ESCAPE) { tracer.drawing() ? tracer.finish() : void(tracer.on = key != SDLK_ESCAPE); break; }
+                    if (key == SDLK_BACKSPACE || (key == SDLK_Z && (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)))) { tracer.undo(); break; }
                 }
                 auto bump = [](float& v, float d) { v = std::clamp(v + d, 0.f, 1.f); };
                 SDL_Keycode k = e.key.key;
@@ -417,9 +562,8 @@ int main(int argc, char** argv) {
             default:
                 if (e.type == evFiles) {
                     auto* v = static_cast<std::vector<std::string>*>(e.user.data1);
-                    files.swap(*v);
+                    play(*v);
                     delete v;
-                    playTrack(0);
                 }
             }
         }
@@ -433,7 +577,7 @@ int main(int argc, char** argv) {
         scope.layout(w, h);
         float mx, my;
         SDL_GetMouseState(&mx, &my);
-        if (bool c = scope.drawMode() && mx * den < float(scope.pw - scope.panelW); c != crosshair)
+        if (bool c = (scope.drawMode() || tracer.on) && mx * den < float(scope.pw - scope.panelW); c != crosshair)
             crosshair = c, SDL_SetCursor(c ? cross : SDL_GetDefaultCursor());
 
         double t = now(), dt = std::clamp(t - last, 1e-4, .1);
@@ -447,6 +591,7 @@ int main(int argc, char** argv) {
         }
         simulate(dt);
         scope.draw(0, false);
+        if (tracer.on) { const auto a = scope.tube(); tracer.draw(panel, 0, scope.ph, a.x, a.y, a.w, a.h); }
         // With the panel hidden the strip only appears while the mouse moves.
         stripOn = st.source == 3 && player.isOpen() && (st.panel || strip.held() || t - mouseMoved < 2);
         if (stripOn) strip.draw(panel, 0, scope.pw - scope.panelW, Strip::height(scope.ph), {!hold, player.position(), player.duration()});
@@ -460,7 +605,7 @@ int main(int argc, char** argv) {
             bool test = st.source == 2, file = st.source == 3, ok = test || (file ? player.isOpen() : audio.live());
             std::string a = test ? panel.cased(!scope.drawMode() ? "TEST SIGNAL" : scope.strokes.empty() ? "DRAW ON THE SCREEN" : "DRAWING") :
                             file ? (ok ? fs::path(files[track]).stem().string() : panel.cased("PRESS O OR DROP A FILE")) : !audio.error().empty() ? panel.cased(audio.error()) : panel.cased(ok ? "LIVE" : "NO SIGNAL");
-            std::string b = fmt("%.1f kHz", (test ? Generator::Rate : file ? player.rate() : audio.rate()) / 1e3) +
+            std::string b = fmt("%.1f kHz", (test ? Generator::Rate : file ? player.beamRate() : audio.rate()) / 1e3) +
                             fmt("   %.0f fps", fps);
             if (auto* msg = scope.message()) b = *msg;
             panel.setStatus(hold ? panel.cased(file ? "PAUSED" : "HOLD") : a, b, ok);

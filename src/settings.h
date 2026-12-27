@@ -82,6 +82,7 @@ struct Settings {
         intensity = .40f; persist = 0; halo = .10f; scale = 0; room = .01f; bend = 0;
     }
 
+    float zoom = 1;                       // while tracing, on top of the gain; not kept
     float divPerFS() const { return 4 * std::pow(10.f, (gain - .5f) * 2.4f); }
     float bandwidth() const { return bw >= .995f ? 1e7f : 1000 * std::pow(500.f, bw); }
     float brightness() const { return std::pow(10.f, (bright - .5f) * 2.4f); }
@@ -96,9 +97,9 @@ struct Settings {
 
     AmpSettings amp() const {
         AmpSettings a;
-        a.divPerUnit = divPerFS();
-        a.posX = timeMode() || solid() ? 0 : (posX - .5f) * 10;  // their knobs have other jobs then
-        a.posY = solid() ? 0 : (posY - .5f) * 8;
+        a.divPerUnit = divPerFS() * zoom;
+        a.posX = timeMode() || solid() || zoom != 1 ? 0 : (posX - .5f) * 10;  // their knobs have other jobs then
+        a.posY = solid() || zoom != 1 ? 0 : (posY - .5f) * 8;
         a.bandwidth = bandwidth();
         a.ac = ac; a.invX = invX; a.invY = invY; a.swap = swap; a.midSide = mode == 1; a.joins = joins;
         return a;

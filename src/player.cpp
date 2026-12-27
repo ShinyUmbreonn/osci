@@ -42,6 +42,14 @@ bool Player::open(const std::string& path, const std::string& sink) {
     rate_ = info.samplerate;
     frames_ = info.frames;
     reset();
+    path_ = path;
+    sink_ = sink;
+    over_ = 1;
+    if (morph.active()) {
+        morph.start(rate_);
+        over_ = Morph::factor(rate_);
+        beam_.resize(size_t(Cap) * 2);
+    }
     if (!start(sink)) return fail("cannot open the speakers");
     decoder_ = std::thread([this] { decode(); });
     return true;
@@ -53,6 +61,7 @@ bool Player::openTest(Generator& gen, int pattern, const std::string& sink) {
     channels_ = 2;
     rate_ = Generator::Rate;
     frames_ = 0;
+    over_ = 1;
     reset();
     level_ = .1f;  // -20 dB: the patterns are near full scale and mostly harsh buzzes
     pattern_ = pattern;
@@ -60,6 +69,18 @@ bool Player::openTest(Generator& gen, int pattern, const std::string& sink) {
     gen_ = &gen;
     decoder_ = std::thread([this] { generate(); });
     return true;
+}
+
+void Player::draw(std::shared_ptr<const Path> p) {
+    const bool was = morph.active(), is = p != nullptr;
+    morph.set(std::move(p));
+    if (was == is || !file_) return;
+    // The beam needs another rate, so everything starts over where it was.
+    const double at = position();
+    const bool still = paused_;
+    if (!open(std::string(path_), std::string(sink_))) return;
+    seek(at);
+    if (still) pause(true);
 }
 
 bool Player::start(const std::string& sink) {
@@ -83,8 +104,10 @@ void Player::generate() {
 }
 
 void Player::decode() {
-    constexpr int Chunk = 4096;
+    constexpr int Chunk = 1024;
     std::vector<float> buf(size_t(Chunk * channels_));
+    std::vector<Frame> part(Chunk), heard(Chunk), fine(size_t(Chunk * over_));
+    const uint64_t beamCap = beam_.size();
     while (!quit_) {
         int64_t s = seekTo_.exchange(-1);
         uint64_t w = w_.load();
@@ -98,7 +121,10 @@ void Player::decode() {
         }
         // Stay at most a quarter ring ahead, so the beam's recent past isn't overwritten.
         uint64_t head = std::max(p_.load(), skip_.load());
-        if (eof_ || w - head > std::min<uint64_t>(Cap / 4, uint64_t(rate_))) {
+        // With a picture only a little, so that knobs act at once.
+        uint64_t lead = std::min<uint64_t>(Cap / 4, uint64_t(rate_));
+        if (over_ > 1) lead = std::min(beamCap / uint64_t(4 * over_), std::max<uint64_t>(uint64_t(rate_) / 10, 3 * block_.load()));
+        if (eof_ || w - head > lead) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
@@ -107,8 +133,14 @@ void Player::decode() {
         for (sf_count_t i = 0; i < n; i++) {
             const float* f = &buf[size_t(i * channels_)];
             float l = f[0], r = f[channels_ > 1 ? 1 : 0];
-            ring_[(w + uint64_t(i)) & (Cap - 1)] = {std::isfinite(l) ? l : 0.f, std::isfinite(r) ? r : 0.f};
+            part[size_t(i)] = {std::isfinite(l) ? l : 0.f, std::isfinite(r) ? r : 0.f};
         }
+        if (over_ > 1) {
+            morph.run(part.data(), size_t(n), fine.data(), heard.data());
+            part.swap(heard);
+            for (size_t i = 0; i < size_t(n * over_); i++) beam_[(w * uint64_t(over_) + i) & (beamCap - 1)] = fine[i];
+        }
+        for (sf_count_t i = 0; i < n; i++) ring_[(w + uint64_t(i)) & (Cap - 1)] = part[size_t(i)];
         w_.store(w + uint64_t(n), std::memory_order_release);
     }
 }
@@ -148,7 +180,8 @@ double Player::position() const {
 bool Player::finished() const { return file_ && eof_ && w_ > 0 && seekTo_ < 0 && p_ >= w_; }
 
 void Player::read(double dt, std::vector<Frame>& out) {
-    uint64_t p = p_.load(std::memory_order_acquire), k = skip_;
-    if (k != skipSeen_ && p >= k) { skipSeen_ = k; tap_.r = k; }  // drop what the seek left behind
-    tap_.read(ring_.data(), Cap, p, block_, rate_, dt, out);
+    const uint64_t p = p_.load(std::memory_order_acquire), k = skip_, o = uint64_t(over_);
+    if (k != skipSeen_ && p >= k) { skipSeen_ = k; tap_.r = k * o; }  // drop what the seek left behind
+    const auto& ring = over_ > 1 ? beam_ : ring_;
+    tap_.read(ring.data(), ring.size(), p * o, block_ * uint32_t(over_), beamRate(), dt, out);
 }

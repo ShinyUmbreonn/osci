@@ -57,7 +57,8 @@ public:
     int testSource = 2;     // the value of st.source that selects the generator
 
     void init();            // needs a current GL context
-    void addControls(std::function<void()> openFile);  // panel rows from DRAW down
+    // more: adds to the second page.
+    void addControls(std::function<void()> openFile, std::function<void()> more = {});  // panel rows from DRAW down
     void layout(int w, int h);
     void draw(int fbo, bool exposed);
     // One frame of signal. Finishes a photo when its exposure ends.
@@ -93,11 +94,14 @@ public:
     void wheel(float x, float y, float d, bool fine);
     bool overTube(float x) const { return x < float(pw - panelW); }
 
+    struct Area { int x, y, w, h; };
+    Area tube() const { return tube_; }
+    float divs(float px) const;           // so many pixels from the middle of the tube
     int pw = 0, ph = 0, panelW = 0;
     int foot = 0;           // height to leave free under the tube; set it before layout()
 
 private:
-    struct { int x, y, w, h; } tube_{};
+    Area tube_{};
     Amplifier amp_;
     std::vector<Beam> beam_;
     float peak_ = 0;  // recent signal peak, full scale = 1

@@ -1,0 +1,491 @@
+#include "morph.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <locale>
+#include <map>
+#include <random>
+#include <sndfile.h>
+#include <sstream>
+#include <tuple>
+
+static Dot operator-(Dot a, Dot b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+static Dot mix(Dot a, Dot b, float u) { return {a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u}; }
+static float dot(Dot a, Dot b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static float size(Dot a) { return std::sqrt(dot(a, a)); }
+static float dist(Dot a, Dot b) { return size(a - b); }
+
+// ---------------------------------------------------------------------------
+std::vector<Edge> loadModel(const std::string& path, std::string& error) {
+    std::ifstream f(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+    std::string all(std::istreambuf_iterator<char>(f), {});
+    if (all.empty()) { error = "can't read that file"; return {}; }
+    if (all.size() > (300u << 20)) { error = "that model is too big"; return {}; }
+    std::vector<Dot> raw;
+    std::vector<std::vector<size_t>> faces;
+    std::vector<std::pair<size_t, size_t>> loose;  // OBJ lines
+    std::string end = path.size() > 4 ? path.substr(path.size() - 4) : "";
+    for (char& c : end) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (end == ".stl") {
+        uint32_t n = 0;
+        if (all.size() >= 84) memcpy(&n, &all[80], 4);
+        if (all.size() >= 84 && all.size() == 84 + size_t(n) * 50)
+            for (size_t i = 0; i < n; i++) {
+                for (size_t k = 0; k < 3; k++) {
+                    float v[3];
+                    memcpy(v, &all[84 + i * 50 + 12 + k * 12], 12);
+                    raw.push_back({v[0], v[2], -v[1]});  // STL files mostly have z up
+                }
+                faces.push_back({i * 3, i * 3 + 1, i * 3 + 2});
+            }
+        else {
+            std::istringstream s(all);
+            s.imbue(std::locale::classic());
+            for (std::string w; s >> w;)
+                if (w == "vertex") {
+                    float v[3];
+                    if (!(s >> v[0] >> v[1] >> v[2])) break;
+                    raw.push_back({v[0], v[2], -v[1]});
+                    if (raw.size() % 3 == 0) faces.push_back({raw.size() - 3, raw.size() - 2, raw.size() - 1});
+                }
+        }
+    } else {
+        std::istringstream s(all);
+        for (std::string line, w; std::getline(s, line);) {
+            std::istringstream t(line);
+            t.imbue(std::locale::classic());
+            if (!(t >> w)) continue;
+            if (w == "v") {
+                Dot d;
+                if (t >> d.x >> d.y >> d.z) raw.push_back(d);
+            } else if (w == "f" || w == "l") {
+                std::vector<size_t> face;
+                while (t >> w) {
+                    const long i = strtol(w.c_str(), nullptr, 10), k = i < 0 ? long(raw.size()) + i : i - 1;
+                    if (k >= 0 && k < long(raw.size())) face.push_back(size_t(k));
+                }
+                if (line[line.find_first_not_of(" \t")] == 'f') { if (face.size() > 2) faces.push_back(face); }
+                else for (size_t i = 1; i < face.size(); i++) loose.push_back({face[i - 1], face[i]});
+            }
+        }
+    }
+    std::erase_if(faces, [&](auto& a) { return std::any_of(a.begin(), a.end(), [&](size_t i) { return !std::isfinite(raw[i].x + raw[i].y + raw[i].z); }); });
+    if (faces.empty() && loose.empty()) { error = "no model in that file (osci takes obj and stl)"; return {}; }
+
+    Dot lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    auto grow = [&](size_t i) {
+        const Dot d = raw[i];
+        lo = {std::min(lo.x, d.x), std::min(lo.y, d.y), std::min(lo.z, d.z)};
+        hi = {std::max(hi.x, d.x), std::max(hi.y, d.y), std::max(hi.z, d.z)};
+    };
+    for (auto& a : faces) for (size_t i : a) grow(i);
+    for (auto& [a, b] : loose) grow(a), grow(b);
+    const Dot mid = mix(lo, hi, .5f);
+    float reach = 1e-20f;  // fits however it turns
+    for (auto& a : faces) for (size_t i : a) reach = std::max(reach, dist(raw[i], mid));
+    for (auto& [a, b] : loose) reach = std::max({reach, dist(raw[a], mid), dist(raw[b], mid)});
+
+    // Points at the same place are one.
+    std::map<std::tuple<int, int, int>, size_t> known;
+    std::vector<Dot> v;
+    std::vector<size_t> to(raw.size());
+    for (size_t i = 0; i < raw.size(); i++) {
+        Dot d = raw[i] - mid;
+        d = {d.x / reach, d.y / reach, d.z / reach};
+        if (!(size(d) < 1.01f)) continue;
+        auto [at, fresh] = known.try_emplace({int(std::lround(d.x * 2e4f)), int(std::lround(d.y * 2e4f)), int(std::lround(d.z * 2e4f))}, v.size());
+        if (fresh) v.push_back(d);
+        to[i] = at->second;
+    }
+    // Every edge once. Only cuts through flat areas are left out: an STL is all triangles, and in
+    // an OBJ it's the diagonal of a four-sided face. Those aren't part of the model.
+    struct Seen { Edge e; bool cut = false; };
+    std::map<std::pair<size_t, size_t>, Seen> edges;
+    const bool stl = end == ".stl";
+    for (auto& a : faces) {
+        Dot n;
+        float longest = 0;
+        for (size_t i = 0; i < a.size(); i++) {
+            const Dot p = v[to[a[i]]], q = v[to[a[(i + 1) % a.size()]]];
+            n.x += (p.y - q.y) * (p.z + q.z); n.y += (p.z - q.z) * (p.x + q.x); n.z += (p.x - q.x) * (p.y + q.y);
+            longest = std::max(longest, dist(p, q));
+        }
+        const float k = size(n);
+        if (!(k > 1e-12f)) continue;
+        n = {n.x / k, n.y / k, n.z / k};
+        for (size_t i = 0; i < a.size(); i++) {
+            size_t p = to[a[i]], q = to[a[(i + 1) % a.size()]];
+            if (p == q) continue;
+            auto [at, fresh] = edges.try_emplace({std::min(p, q), std::max(p, q)});
+            Seen& s = at->second;
+            const bool diagonal = stl || (a.size() == 3 && dist(v[p], v[q]) > .9999f * longest);
+            if (fresh) s.e.a = v[p], s.e.b = v[q], s.cut = diagonal;
+            if (s.e.faces < 2) s.e.n[s.e.faces] = n;
+            if (++s.e.faces == 2) {
+                const float c = std::clamp(dot(s.e.n[0], n), -1.f, 1.f);
+                s.cut = s.cut && diagonal && c > .9999f;
+                s.e.weight = std::clamp(std::acos(c) / .6f, .12f, 1.f);  // sharp ones are bright, round areas dim
+            } else if (s.e.faces > 2) s.e.weight = 1, s.cut = false;
+        }
+    }
+    std::vector<Edge> out;
+    for (auto& [k, s] : edges) if (!s.cut || s.e.faces != 2) out.push_back(s.e);
+    for (auto [a, b] : loose) if (to[a] != to[b]) { Edge e; e.a = v[to[a]]; e.b = v[to[b]]; out.push_back(e); }
+    if (out.empty()) error = "that model has no edges";
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+struct Chain {                            // a line in one stroke
+    std::vector<Dot> p;
+    std::vector<float> weight;            // of each piece, and the edge it is
+    std::vector<uint32_t> edge;
+};
+
+// Points along the chains, each the middle of a dash that follows the line. Dashes overlap by
+// half, so that there are no gaps.
+void Path::lay(const std::vector<Chain>& chains, double step) {
+    struct Point { Dash d; Dot mid; uint32_t edge; };
+    std::vector<Point> all;
+    double next = step / 2;               // carried on from chain to chain: short ones get their share
+    for (const Chain& c : chains) {
+        std::vector<float> at{0};
+        for (size_t i = 1; i < c.p.size(); i++) at.push_back(at.back() + dist(c.p[i - 1], c.p[i]));
+        const float whole = at.back();
+        auto spot = [&](float s) {
+            size_t i = size_t(std::upper_bound(at.begin(), at.end(), s) - at.begin());
+            i = std::clamp<size_t>(i, 1, at.size() - 1);
+            return mix(c.p[i - 1], c.p[i], std::clamp((s - at[i - 1]) / std::max(1e-9f, at[i] - at[i - 1]), 0.f, 1.f));
+        };
+        for (size_t i = 1; i < at.size(); i++) {
+            const float d = at[i] - at[i - 1], w = c.weight[i - 1];
+            const double len = double(d * w);
+            for (; next < len; next += step) {
+                const float half = std::min({float(step) / w, .06f, whole / 2});
+                const float s = std::clamp(at[i - 1] + float(next / len) * d, half, whole - half);
+                Point q;
+                for (int j = 0; j < 4; j++) {
+                    q.d[size_t(j)] = spot(s + half * (float(j) * 2 / 3 - 1));
+                    q.mid = {q.mid.x + q.d[size_t(j)].x / 4, q.mid.y + q.d[size_t(j)].y / 4, q.mid.z + q.d[size_t(j)].z / 4};
+                }
+                q.edge = c.edge.empty() ? 0 : c.edge[i - 1];
+                all.push_back(q);
+            }
+            next -= len;
+        }
+    }
+    std::shuffle(all.begin(), all.end(), std::minstd_rand(1));
+    for (const Point& q : all) {
+        x.push_back(q.mid.x); y.push_back(q.mid.y); z.push_back(q.mid.z);
+        dash.push_back(q.d);
+        edge.push_back(q.edge);
+        radius = std::max(radius, ::size(q.mid));
+    }
+}
+
+Path::Path(const std::vector<Line>& in) {
+    std::vector<Chain> chains;
+    double total = 0;
+    for (const Line& l : in) {
+        if (l.empty()) continue;
+        Chain c;
+        c.p = l;
+        float len = 0;
+        for (size_t i = 1; i < l.size(); i++) len += dist(l[i - 1], l[i]);
+        if (len < .004f) {  // a dot
+            c.p.clear();
+            for (int i = 0; i <= 16; i++) c.p.push_back({l[0].x + .012f * std::cos(float(i % 16) * .3926991f), l[0].y + .012f * std::sin(float(i % 16) * .3926991f), l[0].z});
+            len = .075f;
+        }
+        c.weight.assign(c.p.size() - 1, 1.f);
+        total += len;
+        chains.push_back(std::move(c));
+    }
+    lay(chains, std::max(.016, total / 4000));
+}
+
+Path::Path(std::vector<Edge> model) : edges(std::move(model)) {
+    // Edges that carry on from one another, as around a circle, become one line.
+    std::map<std::tuple<float, float, float>, std::vector<uint32_t>> at;
+    auto key = [](Dot d) { return std::tuple(d.x, d.y, d.z); };
+    double total = 0;
+    for (size_t i = 0; i < edges.size(); i++) {
+        at[key(edges[i].a)].push_back(uint32_t(i));
+        at[key(edges[i].b)].push_back(uint32_t(i));
+        total += double(dist(edges[i].a, edges[i].b) * edges[i].weight);
+    }
+    std::vector<bool> used(edges.size());
+    std::vector<Chain> chains;
+    for (size_t i = 0; i < edges.size(); i++) {
+        if (used[i]) continue;
+        used[i] = true;
+        Chain c{{edges[i].a, edges[i].b}, {edges[i].weight}, {uint32_t(i)}};
+        for (int side = 0; side < 2; side++) {
+            for (;;) {
+                const Dot here = c.p.back(), way = here - c.p[c.p.size() - 2];
+                float best = .7f;
+                uint32_t to = 0;
+                for (uint32_t e : at[key(here)]) {
+                    if (used[e]) continue;
+                    const Dot on = (key(edges[e].a) == key(here) ? edges[e].b : edges[e].a) - here;
+                    const float turn = dot(on, way) / (::size(on) * ::size(way) + 1e-12f) - .3f * std::abs(edges[e].weight - c.weight.back());
+                    if (turn > best) best = turn, to = e + 1;
+                }
+                if (!to) break;
+                const Edge& e = edges[to - 1];
+                used[to - 1] = true;
+                c.p.push_back(key(e.a) == key(here) ? e.b : e.a);
+                c.weight.push_back(e.weight);
+                c.edge.push_back(to - 1);
+            }
+            std::reverse(c.p.begin(), c.p.end());
+            std::reverse(c.weight.begin(), c.weight.end());
+            std::reverse(c.edge.begin(), c.edge.end());
+        }
+        chains.push_back(std::move(c));
+    }
+    lay(chains, std::clamp(total / 4000, .02, .12));
+}
+
+int Morph::factor(int rate, bool file) {
+    int k = 4;
+    while (int64_t(rate) * k * 2 <= (file ? 400000 : 800000)) k *= 2;
+    return k;
+}
+
+void Morph::start(int rate, bool file) {
+    rate_ = rate;
+    hold_ = file ? 2 : 4;
+    hops_ = factor(rate, file) / hold_;
+    const double fs = double(rate) * hops_;
+    // How the misses are spread over the frequencies: least where ears are keenest (A-weighting),
+    // most where they hear nothing. The filter with that response reacts to the past only.
+    constexpr int N = 2048;
+    std::vector<double> want(N);
+    double mean = 0;
+    for (int i = 0; i < N; i++) {
+        const double f = std::min(i, N - i) * fs / N, q = f * f, a = 12194. * 12194;
+        double db = 20 * std::log10(1.26 * a * q * q / ((q + 424.4) * std::sqrt((q + 11599.3) * (q + 544496.4)) * (q + a)) + 1e-9);
+        if (f > 5000) db = f < 14000 ? std::max(db, -2.) : std::min(db, -2 - (f - 14000) / 4000 * 30);
+        want[size_t(i)] = -std::max(db, -30.);
+        mean += want[size_t(i)] / N;
+    }
+    double c[Taps + 1]{}, h[Taps + 1]{1};
+    for (int n = 1; n <= Taps; n++) {
+        for (int i = 0; i < N; i++) c[n] += (want[size_t(i)] - mean) * std::cos(2 * M_PI * i * n / N) * 2 / N;
+        c[n] *= std::log(10.) / 20 * .85;
+        for (int k = 1; k <= n; k++) h[n] += k * c[k] * h[n - k] / n;
+    }
+    for (int n = 0; n <= Taps; n++) shape_[n] = float(h[n]);
+    // What ears hear of it.
+    const double cut = std::min(16500., .42 * rate) / fs;
+    double sum = 0;
+    for (int i = 0; i < Low; i++) {
+        const double t = i - (Low - 1) / 2., w = .42 + .5 * std::cos(2 * M_PI * t / Low) + .08 * std::cos(4 * M_PI * t / Low);
+        sum += low_[i] = float(std::sin(2 * M_PI * cut * t) / (M_PI * t) * w);
+    }
+    for (float& v : low_) v /= float(sum);
+    std::fill(std::begin(ex_), std::end(ex_), 0.f);
+    std::fill(std::begin(ey_), std::end(ey_), 0.f);
+    std::fill(std::begin(px_), std::end(px_), 0.f);
+    std::fill(std::begin(py_), std::end(py_), 0.f);
+    for (Frame& f : past_) f = {0, 0};
+    env_ = dcx_ = dcy_ = 0;
+    path_ = nullptr;
+}
+
+Dot Morph::show(Dot d) const {
+    if (flat_ && d.z == 0) return {d.x * Scale, d.y * Scale};
+    const float a = d.x * ca_ + d.z * sa_, b = d.z * ca_ - d.x * sa_;
+    const float k = 3.2f / (3.2f - d.y * st_ - b * ct_) * fit_ * Scale;  // perspective
+    return {a * k, (d.y * ct_ - b * st_) * k};
+}
+
+// Edges whose faces all look away are behind the model.
+void Morph::cull() {
+    const Path& p = *path_;
+    culled_ = solid && !p.edges.empty();
+    if (!culled_) return;
+    hidden_.resize(p.edges.size());
+    for (size_t i = 0; i < p.edges.size(); i++) {
+        const Edge& e = p.edges[i];
+        // The eye is at 3.2 in front. Seen from the model:
+        const Dot eye{-3.2f * ct_ * sa_, 3.2f * st_, 3.2f * ct_ * ca_};
+        const Dot d = eye - e.a;
+        hidden_[i] = e.faces == 2 && dot(d, e.n[0]) < 0 && dot(d, e.n[1]) < 0;
+    }
+}
+
+static constexpr float Gone = 1e6f;       // points that can't be seen
+void Morph::project(size_t b) {
+    const Path& p = *path_;
+    const size_t from = p.size() * b / drawn_.size(), to = p.size() * (b + 1) / drawn_.size();
+    if (flat_) for (size_t i = from; i < to; i++) { const Dot d = show({p.x[i], p.y[i], p.z[i]}); sx_[i] = d.x; sy_[i] = d.y; }
+    else {
+        const float *x = p.x.data(), *y = p.y.data(), *z = p.z.data();
+        float *u = sx_.data(), *v = sy_.data();
+        for (size_t i = from; i < to; i++) {
+            const float a = x[i] * ca_ + z[i] * sa_, c = z[i] * ca_ - x[i] * sa_, k = 3.2f * Scale * fit_ / (3.2f - y[i] * st_ - c * ct_);
+            u[i] = a * k; v[i] = (y[i] * ct_ - c * st_) * k;
+        }
+    }
+    if (culled_) for (size_t i = from; i < to; i++) if (hidden_[p.edge[i]]) sx_[i] = Gone;
+    drawn_[b] = hop_;
+}
+
+// Where the picture is, and how far the average may stray before no points are left beyond it.
+void Morph::measure() {
+    const size_t n = path_->size(), step = std::max<size_t>(1, n / 1500);
+    double mx = 0, my = 0, xx = 0, yy = 0, xy = 0, c = 0;
+    std::vector<Dot> d;
+    for (size_t i = 0; i < n; i += step) {
+        if (culled_ && hidden_[path_->edge[i]]) continue;
+        const Dot q = show({path_->x[i], path_->y[i], path_->z[i]});
+        d.push_back(q);
+        mx += q.x; my += q.y; c++;
+    }
+    c = std::max(c, 1.); mx /= c; my /= c;
+    for (Dot q : d) xx += (q.x - mx) * (q.x - mx), yy += (q.y - my) * (q.y - my), xy += (q.x - mx) * (q.y - my);
+    const double t = .5 * std::atan2(2 * xy, xx - yy);
+    ux_ = float(std::cos(t)); uy_ = float(std::sin(t));
+    if (ux_ + uy_ < 0) ux_ = -ux_, uy_ = -uy_;
+    cx_ = float(mx); cy_ = float(my);
+    float lo1 = 0, hi1 = 0, lo2 = 0, hi2 = 0;
+    for (Dot q : d) {
+        const float a = (q.x - cx_) * ux_ + (q.y - cy_) * uy_, b = (q.y - cy_) * ux_ - (q.x - cx_) * uy_;
+        lo1 = std::min(lo1, a); hi1 = std::max(hi1, a); lo2 = std::min(lo2, b); hi2 = std::max(hi2, b);
+    }
+    a1_ = std::min(hi1, -lo1); a2_ = std::min({hi2, -lo2, a1_ * 1.2f});
+}
+
+void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
+    const int k = hops_ * hold_;
+    {
+        std::lock_guard g(lock_);
+        if (path_ != next_) {
+            path_ = next_;
+            const size_t c = path_ ? path_->size() : 0;
+            sx_.assign(c, 0); sy_.assign(c, 0);
+            seen_.assign(c, 0);
+            drawn_.assign((c + Block - 1) / Block, 0);
+            block_ = 0; hop_ = 0; ago_ = 0;
+            if (c) { flat_ = false; ca_ = 1; sa_ = 0; }
+        }
+    }
+    if (!path_ || !path_->size()) {
+        for (size_t i = 0; i < n; i++) { heard[i] = song[i]; for (int j = 0; j < k; j++) beam[i * size_t(k) + size_t(j)] = song[i]; }
+        return;
+    }
+    const Path& p = *path_;
+    const size_t blocks = drawn_.size();
+    const float fs = float(rate_) * float(hops_), m = std::clamp(amount.load(), 0.f, 1.f);
+    // Points gain appeal the longer they were not drawn, in turns of all of them.
+    const float wait = .3f * (1 - m) + .02f, turnOf = 1 / float(p.size());
+    const float room = .5f, fall = std::exp(-1.f / (4 * float(rate_))), slow = 1 - std::exp(-6.2832f * 12 / float(rate_));
+    const float spinning = spin.load(), tilted = tilt.load();
+    fit_ = .95f / std::max(.95f, 3.2f * p.radius / std::sqrt(10.24f - std::min(9.f, p.radius * p.radius)));
+    for (size_t i = 0; i < n; i++) {
+        past_[0] = past_[1]; past_[1] = past_[2]; past_[2] = past_[3]; past_[3] = song[i];
+        env_ = std::max({env_ * fall, std::abs(song[i].l), std::abs(song[i].r), .02f});
+        const float even = 1 / env_;
+        for (int h = 0; h < hops_; h++, hop_++) {
+            if (hop_ % 256 == 0) {
+                turn_ = spinning == 0 ? 0 : std::fmod(turn_ + 256. * spinning / double(fs), 1.);
+                ca_ = std::cos(float(turn_) * 6.2831853f); sa_ = std::sin(float(turn_) * 6.2831853f);
+                ct_ = std::cos(tilted); st_ = std::sin(tilted);
+                const bool was = flat_;
+                flat_ = spinning == 0 && std::abs(tilted) < 1e-4f && p.radius < 1.5f && std::all_of(p.z.begin(), p.z.begin() + long(std::min<size_t>(64, p.size())), [](float z) { return z == 0; });
+                if (hop_ % 1024 == 0) cull();
+                if (!flat_ || !was || hop_ == 0) measure();
+                if (flat_ != was || hop_ == 0) for (size_t b = 0; b < blocks; b++) project(b);
+            }
+            // The song between its samples (Catmull and Rom).
+            const float t = float(h) / float(hops_);
+            auto between = [&](float a, float b, float c, float d) { return b + .5f * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a))); };
+            const float l = between(past_[0].l, past_[1].l, past_[2].l, past_[3].l) * even, r = between(past_[0].r, past_[1].r, past_[2].r, past_[3].r) * even;
+            // It gets as much room along both axes of the picture as there is. In one that is just
+            // a line there is only one, which then has to carry all of it.
+            const float thin = 1 - std::min(1.f, a2_ / (a1_ + 1e-6f)), lost = 1 - std::min(1.f, (ux_ + uy_) * .7072f);
+            const float s1 = (l * ux_ + r * uy_ + thin * lost * .7f * (l + r)) * room * a1_, s2 = (r * ux_ - l * uy_) * room * a2_;
+            const float x = cx_ + s1 * ux_ - s2 * uy_, y = cy_ + s1 * uy_ + s2 * ux_;
+            float vx = x, vy = y;
+            for (int j = 1; j <= Taps; j++) {
+                const unsigned q = (ago_ - unsigned(j)) % unsigned(Taps);
+                vx += shape_[j] * ex_[q]; vy += shape_[j] * ey_[q];
+            }
+            if (++block_ >= blocks) block_ = 0;
+            if (!flat_ && hop_ - drawn_[block_] >= 64) project(block_);
+            const size_t from = p.size() * block_ / blocks, c = p.size() * (block_ + 1) / blocks - from;
+            const float *sx = &sx_[from], *sy = &sy_[from], *seen = &seen_[from];
+            const float now = float(hop_ % 16777216u) * turnOf;
+            if (hop_ % 16777216u == 0) std::fill(seen_.begin(), seen_.end(), 0.f);
+            for (size_t j = 0; j < c; j++) {
+                const float ax = sx[j] - vx, ay = sy[j] - vy;
+                cost_[j] = ax * ax + ay * ay - wait * std::min(4.f, now - seen[j]);
+            }
+            size_t best = 0;
+            float least = cost_[0];
+            for (size_t j = 1; j < c; j++) if (cost_[j] < least) least = cost_[j], best = j;
+            best += from;
+            seen_[best] = now;
+            const float qx = sx_[best], qy = sy_[best];
+            float mx = qx - vx, my = qy - vy;
+            if (const float e = std::hypot(mx, my); e > 1) {  // running away: forget some of it
+                mx /= e; my /= e;
+                for (float& v : ex_) v *= .6f;
+                for (float& v : ey_) v *= .6f;
+            }
+            ex_[ago_ % unsigned(Taps)] = mx; ey_[ago_ % unsigned(Taps)] = my;
+            ago_++;
+            for (int j = 0; j < hold_; j++) {
+                const Dot d = show(p.dash[best][size_t(hold_ == 4 ? j : j * 3)]);
+                beam[(i * size_t(hops_) + size_t(h)) * size_t(hold_) + size_t(j)] = {std::clamp(d.x, -1.f, 1.f), std::clamp(d.y, -1.f, 1.f)};
+            }
+            px_[at_] = qx; py_[at_] = qy;
+            at_ = (at_ + 1) % Low;
+        }
+        float l = 0, r = 0;
+        for (unsigned j = 0; j < Low; j++) l += low_[j] * px_[(at_ + j) % Low], r += low_[j] * py_[(at_ + j) % Low];
+        dcx_ += slow * (l - dcx_); dcy_ += slow * (r - dcy_);
+        loud_ += slow * (std::min(8.f, .6f / std::max(.05f, room * a1_)) - loud_);
+        heard[i] = {std::clamp((l - dcx_) * loud_, -1.f, 1.f), std::clamp((r - dcy_) * loud_, -1.f, 1.f)};
+    }
+}
+
+bool saveMorph(const std::string& song, Morph& like, const std::string& to, std::string& error) {
+    SF_INFO in{};
+    SNDFILE* f = sf_open(song.c_str(), SFM_READ, &in);
+    if (!f) { error = "can't read the song"; return false; }
+    const int k = Morph::factor(in.samplerate, true);
+    SF_INFO out{};
+    out.samplerate = in.samplerate * k;
+    out.channels = 2;
+    out.format = SF_FORMAT_FLAC | SF_FORMAT_PCM_16;
+    SNDFILE* g = out.samplerate <= 655350 ? sf_open(to.c_str(), SFM_WRITE, &out) : nullptr;
+    if (!g) { sf_close(f); error = "can't write that file"; return false; }
+    Morph m;
+    m.amount = like.amount.load(); m.spin = like.spin.load(); m.tilt = like.tilt.load(); m.solid = like.solid.load();
+    m.set(like.path());
+    m.start(in.samplerate, true);
+    constexpr int Chunk = 1024;
+    std::vector<float> buf(size_t(Chunk * in.channels)), flat(size_t(Chunk * k * 2));
+    std::vector<Frame> fr(Chunk), heard(Chunk), beam(size_t(Chunk * k));
+    bool ok = true;
+    for (sf_count_t n; ok && (n = sf_readf_float(f, buf.data(), Chunk)) > 0;) {
+        for (size_t i = 0; i < size_t(n); i++) {
+            const float *s = &buf[i * size_t(in.channels)], l = s[0], r = s[in.channels > 1 ? 1 : 0];
+            fr[i] = {std::isfinite(l) ? l : 0.f, std::isfinite(r) ? r : 0.f};
+        }
+        m.run(fr.data(), size_t(n), beam.data(), heard.data());
+        for (size_t i = 0; i < size_t(n * k); i++) flat[2 * i] = beam[i].l, flat[2 * i + 1] = beam[i].r;
+        ok = sf_writef_float(g, flat.data(), n * k) == n * k;
+    }
+    sf_close(f);
+    ok = sf_close(g) == 0 && ok;
+    if (!ok) error = "couldn't write all of it";
+    return ok;
+}

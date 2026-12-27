@@ -37,3 +37,15 @@ if [ "$n" = windows ]; then
   grep -q "cannot open" strip.log && { echo "FAIL  files don't play"; exit 1; }
   [ -e shot-$n-strip.png ] && echo "ok    plays files" || { echo "FAIL  no picture of the strip"; exit 1; }
 fi
+# A song that draws a model: a pyramid, with the same drawing as its song.
+printf 'v -1 0 -1\nv 1 0 -1\nv 1 0 1\nv -1 0 1\nv 0 1.5 0\nf 1 2 3 4\nf 1 5 2\nf 2 5 3\nf 3 5 4\nf 4 5 1\n' > pyramid.obj
+"$osci" --fresh --size 1000x660 --script "wait 5; shot shot-$n-model.png; quit" pyramid.obj "$(find "$music" -name '*cat.wav' | head -1)" 2> model.log &
+pid=$!
+i=0
+while kill -0 $pid 2>/dev/null && [ $i -lt 90 ]; do i=$((i + 1)); sleep 1; done
+kill -9 $pid 2>/dev/null && echo "      the model's picture took too long" || true
+cat model.log
+if [ "$n" = windows ]; then
+  grep -q "pyramid" model.log && { echo "FAIL  doesn't load a model"; exit 1; }
+  [ -e shot-$n-model.png ] && echo "ok    draws a model" || { echo "FAIL  no picture of the model"; exit 1; }
+fi

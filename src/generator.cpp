@@ -216,7 +216,10 @@ void Amplifier::design(int factor) {  // Kaiser-windowed sinc, polyphase
 
 void Amplifier::run(const std::vector<Frame>& in, int rate, double T, const AmpSettings& s, std::vector<Beam>& out) {
     if (in.empty()) return;
-    design(std::clamp(int(std::ceil(768000.0 / rate)), 2, 16));
+    // At rates far beyond hearing samples are joined by straight lines, as converters with a slow
+    // filter do: a sharp one would overshoot at every jump.
+    const bool straight = rate > 300000;
+    design(straight ? 1 : std::clamp(int(std::ceil(768000.0 / rate)), 2, 16));
     const double hp = 1 - exp(-Tau * 2.0 / rate);  // AC coupling corner, 2 Hz
     const float lp = float(1 - exp(-Tau * s.bandwidth / (double(rate) * factor_)));
     const double total = double(in.size()) * factor_;
@@ -239,7 +242,8 @@ void Amplifier::run(const std::vector<Frame>& in, int rate, double T, const AmpS
         for (int p = 0; p < factor_; p++) {
             const float* k = &kernel_[size_t(p * Taps)];
             float ax = 0, ay = 0;
-            for (int i = 0; i < Taps; i++) { ax += hx[i] * k[i]; ay += hy[i] * k[i]; }
+            if (straight) ax = hx[Taps / 2], ay = hy[Taps / 2];
+            else for (int i = 0; i < Taps; i++) { ax += hx[i] * k[i]; ay += hy[i] * k[i]; }
             lx_ += (ax - lx_) * lp;
             ly_ += (ay - ly_) * lp;
             idx++;
