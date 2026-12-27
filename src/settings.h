@@ -18,6 +18,7 @@ struct Theme {
     int letters = Lower;
     // The panel's font. Settings are numbers, so its name is kept as two hashes; 0: default.
     int font[2] = {0, 0};
+    int style = 0;  // default (labels bold, the rest not), regular, bold, italic, bold italic
     static void hash(const std::string& name, int* h) {
         unsigned a = 2166136261u, b = 5381;
         for (char c : name) a = (a ^ static_cast<unsigned char>(c)) * 16777619u, b = b * 33 + static_cast<unsigned char>(c);
@@ -58,12 +59,12 @@ struct Settings {
         f("intensity", intensity); f("brightness", bright); f("focus", focus); f("astig", astig); f("rotation", rot); f("persist", persist);
         f("halo", halo); f("scale", scale); f("room", room); f("bend", bend);
         f("time", timeDiv); f("3d", d3); f("depth", depth); f("spin", spin);
-        f("theme", ui.mode); f("letters", ui.letters); f("fontA", ui.font[0]); f("fontB", ui.font[1]); f("backHue", ui.back[0]); f("backTint", ui.back[1]); f("backLight", ui.back[2]);
+        f("theme", ui.mode); f("letters", ui.letters); f("fontA", ui.font[0]); f("fontB", ui.font[1]); f("fontStyle", ui.style); f("backHue", ui.back[0]); f("backTint", ui.back[1]); f("backLight", ui.back[2]);
         f("accentHue", ui.accent[0]); f("accentTint", ui.accent[1]); f("accentLight", ui.accent[2]);
     }
     void clamp() {
         auto c = [](int& v, int n) { v = std::clamp(v, 0, n - 1); };
-        c(source, 4); c(pattern, Generator::Count); c(mode, 4); c(tube, 3); c(drive, 2); c(phosphor, kPhosphorCount); c(filter, 5); c(ui.mode, 3); c(ui.letters, 4);
+        c(source, 4); c(pattern, Generator::Count); c(mode, 4); c(tube, 3); c(drive, 2); c(phosphor, kPhosphorCount); c(filter, 5); c(ui.mode, 3); c(ui.letters, 4); c(ui.style, 5);
         for (float* v : {&gain, &posX, &posY, &bw, &intensity, &bright, &focus, &astig, &rot, &persist, &halo, &scale, &room, &bend, &timeDiv, &depth, &spin,
                          &ui.back[0], &ui.back[1], &ui.back[2], &ui.accent[0], &ui.accent[1], &ui.accent[2]})
             *v = std::isfinite(*v) ? std::clamp(*v, 0.f, 1.f) : .5f;

@@ -418,7 +418,7 @@ void Scope::addControls(std::function<void()> openFile) {
     auto color = [this](const char* label, int which) {
         panel.color(label, [this, which](float* v) { std::copy_n(which ? shown_.accent : shown_.back, 3, v); },
                     [this, which](const float* v) {
-                        if (st.ui.mode != Theme::Custom) shown_.mode = Theme::Custom, shown_.letters = st.ui.letters, std::copy_n(st.ui.font, 2, shown_.font), st.ui = shown_;
+                        if (st.ui.mode != Theme::Custom) shown_.mode = Theme::Custom, shown_.letters = st.ui.letters, std::copy_n(st.ui.font, 2, shown_.font), shown_.style = st.ui.style, st.ui = shown_;
                         std::copy_n(v, 3, which ? st.ui.accent : st.ui.back);
                         paintTheme();
                     });
@@ -427,6 +427,7 @@ void Scope::addControls(std::function<void()> openFile) {
     color("HIGHLIGHTS", 1);
     panel.section("LABELS");
     panel.choose("FONT", fontNames, [this] { return themeFont(); }, [this](const std::string& n) { Theme::hash(n, st.ui.font); });
+    panel.select("STYLE", &st.ui.style, {"DEFAULT", "REGULAR", "BOLD", "ITALIC", "BOLD ITALIC"});
     panel.select("LETTERS", &st.ui.letters, {"Title Case", "Sentence case", "SCREAMING", "its just an oscilloscope"});
     panel.letters = &st.ui.letters;
 
@@ -462,7 +463,7 @@ const std::string& Scope::themeFont() {
 }
 
 void Scope::paintTheme() {
-    panel.setFont(themeFont());
+    panel.setFont(themeFont(), st.ui.style);
     double back[3] = {.118, .137, .157}, accent[3] = {.95, .80, .48};
     if (st.ui.mode == Theme::Custom) {
         rgbOf(st.ui.back, back);
