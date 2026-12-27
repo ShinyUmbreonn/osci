@@ -22,11 +22,11 @@ inline void loadGl() {}
     X(DELETEFRAMEBUFFERS, DeleteFramebuffers) X(DELETESHADER, DeleteShader) \
     X(DRAWARRAYSINSTANCED, DrawArraysInstanced) X(DRAWBUFFERS, DrawBuffers) \
     X(ENABLEVERTEXATTRIBARRAY, EnableVertexAttribArray) X(FRAMEBUFFERTEXTURE2D, FramebufferTexture2D) \
-    X(GENERATEMIPMAP, GenerateMipmap) X(GENBUFFERS, GenBuffers) X(GENFRAMEBUFFERS, GenFramebuffers) X(GENVERTEXARRAYS, GenVertexArrays) \
+    X(GENERATEMIPMAP, GenerateMipmap) X(GENBUFFERS, GenBuffers) X(GENFRAMEBUFFERS, GenFramebuffers) X(GENVERTEXARRAYS, GenVertexArrays) X(DELETEVERTEXARRAYS, DeleteVertexArrays) \
     X(GETPROGRAMINFOLOG, GetProgramInfoLog) X(GETPROGRAMIV, GetProgramiv) X(GETSHADERINFOLOG, GetShaderInfoLog) \
     X(GETSHADERIV, GetShaderiv) X(GETUNIFORMLOCATION, GetUniformLocation) X(LINKPROGRAM, LinkProgram) \
     X(MAPBUFFERRANGE, MapBufferRange) X(SHADERSOURCE, ShaderSource) X(UNIFORM1F, Uniform1f) \
-    X(UNIFORM1I, Uniform1i) X(UNIFORM2F, Uniform2f) X(UNIFORM3F, Uniform3f) X(UNIFORM3FV, Uniform3fv) \
+    X(UNIFORM1I, Uniform1i) X(UNIFORM2F, Uniform2f) X(UNIFORM2I, Uniform2i) X(UNIFORM3F, Uniform3f) X(UNIFORM3FV, Uniform3fv) \
     X(UNIFORM4F, Uniform4f) X(UNIFORMMATRIX2FV, UniformMatrix2fv) X(UNMAPBUFFER, UnmapBuffer) \
     X(USEPROGRAM, UseProgram) X(VERTEXATTRIBDIVISOR, VertexAttribDivisor) X(VERTEXATTRIBPOINTER, VertexAttribPointer)
 #define X(T, N) extern PFNGL##T##PROC gl##N;

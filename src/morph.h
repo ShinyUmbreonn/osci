@@ -7,10 +7,14 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <deque>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
+
+struct sf_private_tag;
 
 struct Dot { float x = 0, y = 0, z = 0; };  // -1..1, y up, z towards the viewer
 using Line = std::vector<Dot>;
@@ -66,6 +70,10 @@ public:
     // song: n frames. beam: n * factor. heard: what of the beam's signal ears can hear, n frames,
     // so that no tweeter has to deal with the rest.
     void run(const Frame* song, size_t n, Frame* beam, Frame* heard);
+    // Goes on to a later place in the song, given its loudness there.
+    void jump(double seconds, float loudness);
+    static float loudness(float before, Frame f, int rate);
+    void like(Morph& other);              // same picture and settings
 
 private:
     static constexpr int Taps = 32, Block = 1024, Low = 192;
@@ -94,6 +102,33 @@ private:
     Dot show(Dot d) const;
     void project(size_t block);
     void measure();
+};
+
+// Reads a sound file faster than it plays, drawing or as it is. Pieces of the song are worked on
+// side by side.
+class Song {
+public:
+    ~Song();
+    bool open(const std::string& path, Morph* drawing, bool file, std::string& error);
+    int rate() const { return rate_; }
+    int over() const { return over_; }    // frames of the beam for each one of the song
+    int64_t frames() const { return frames_; }
+    // Appends up to n frames of the song, and what the beam does meanwhile. Returns how many.
+    size_t read(size_t n, std::vector<Frame>& sound, std::vector<Frame>& beam);
+
+private:
+    struct Piece { std::vector<Frame> sound, beam; };
+    sf_private_tag* file_ = nullptr;
+    int rate_ = 0, over_ = 1, channels_ = 0;
+    int64_t frames_ = 0, at_ = 0;
+    bool end_ = false, draws_ = false, forFile_ = false;
+    std::unique_ptr<Morph> like_;
+    float loud_ = 0;
+    std::vector<Frame> tail_;             // the end of the piece before
+    std::deque<std::future<Piece>> work_;
+    Piece now_;
+    size_t used_ = 0;
+    void feed();
 };
 
 // Writes the whole song, drawing, as a sound file. Settings are taken from the given one.

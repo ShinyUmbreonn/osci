@@ -11,6 +11,7 @@
 #include <random>
 #include <sndfile.h>
 #include <sstream>
+#include <thread>
 #include <tuple>
 
 static Dot operator-(Dot a, Dot b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -385,12 +386,12 @@ void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
     const float fs = float(rate_) * float(hops_), m = std::clamp(amount.load(), 0.f, 1.f);
     // Points gain appeal the longer they were not drawn, in turns of all of them.
     const float wait = .3f * (1 - m) + .02f, turnOf = 1 / float(p.size());
-    const float room = .5f, fall = std::exp(-1.f / (4 * float(rate_))), slow = 1 - std::exp(-6.2832f * 12 / float(rate_));
+    const float room = .5f, slow = 1 - std::exp(-6.2832f * 12 / float(rate_));
     const float spinning = spin.load(), tilted = tilt.load();
     fit_ = .95f / std::max(.95f, 3.2f * p.radius / std::sqrt(10.24f - std::min(9.f, p.radius * p.radius)));
     for (size_t i = 0; i < n; i++) {
         past_[0] = past_[1]; past_[1] = past_[2]; past_[2] = past_[3]; past_[3] = song[i];
-        env_ = std::max({env_ * fall, std::abs(song[i].l), std::abs(song[i].r), .02f});
+        env_ = loudness(env_, song[i], rate_);
         const float even = 1 / env_;
         for (int h = 0; h < hops_; h++, hop_++) {
             if (hop_ % 256 == 0) {
@@ -456,35 +457,129 @@ void Morph::run(const Frame* song, size_t n, Frame* beam, Frame* heard) {
     }
 }
 
-bool saveMorph(const std::string& song, Morph& like, const std::string& to, std::string& error) {
+float Morph::loudness(float before, Frame f, int rate) {
+    static thread_local int was = 0;
+    static thread_local float fall = 0;
+    if (was != rate) was = rate, fall = std::exp(-1.f / (4 * float(rate)));
+    return std::max({before * fall, std::abs(f.l), std::abs(f.r), .02f});
+}
+
+void Morph::jump(double seconds, float loudness) {
+    env_ = loudness;
+    turn_ = std::fmod(seconds * double(spin.load()), 1.);
+}
+
+void Morph::like(Morph& o) {
+    amount = o.amount.load(); spin = o.spin.load(); tilt = o.tilt.load(); solid = o.solid.load();
+    set(o.path());
+}
+
+Song::~Song() {
+    work_.clear();  // waits for them
+    if (file_) sf_close(file_);
+}
+
+bool Song::open(const std::string& path, Morph* drawing, bool file, std::string& error) {
     SF_INFO in{};
-    SNDFILE* f = sf_open(song.c_str(), SFM_READ, &in);
-    if (!f) { error = "can't read the song"; return false; }
-    const int k = Morph::factor(in.samplerate, true);
+    file_ = sf_open(path.c_str(), SFM_READ, &in);
+    if (!file_) { error = "can't read that song"; return false; }
+    if (in.channels < 1 || in.channels > 64 || in.samplerate < 4000 || in.samplerate > 768000 || in.frames <= 0) { error = "unsupported audio format"; return false; }
+    rate_ = in.samplerate;
+    channels_ = in.channels;
+    frames_ = in.frames;
+    forFile_ = file;
+    if (drawing && drawing->active()) {
+        draws_ = true;
+        over_ = Morph::factor(rate_, file);
+        like_ = std::make_unique<Morph>();
+        like_->like(*drawing);
+    }
+    return true;
+}
+
+void Song::feed() {
+    const size_t cores = std::clamp<size_t>(std::thread::hardware_concurrency(), 2, 18) - 1;
+    const size_t whole = size_t(rate_) * 2, warm = size_t(rate_) / 4;
+    while (!end_ && work_.size() < (draws_ ? cores : 1)) {
+        std::vector<float> raw(whole * size_t(channels_));
+        const sf_count_t n = sf_readf_float(file_, raw.data(), sf_count_t(whole));
+        if (n <= 0) { end_ = true; break; }
+        std::vector<Frame> in(tail_);     // some of what came before, to get going on
+        const size_t lead = in.size();
+        const float loud = loud_;
+        for (size_t i = 0; i < size_t(n); i++) {
+            const float *s = &raw[i * size_t(channels_)], l = s[0], r = s[channels_ > 1 ? 1 : 0];
+            in.push_back({std::isfinite(l) ? l : 0.f, std::isfinite(r) ? r : 0.f});
+        }
+        if (draws_) {
+            const size_t keep = std::min(in.size(), warm);
+            float next = loud;
+            for (size_t i = lead; i < in.size() - keep; i++) next = Morph::loudness(next, in[i], rate_);
+            loud_ = next;
+            tail_.assign(in.end() - long(keep), in.end());
+        }
+        const double from = double(at_ - int64_t(lead)) / rate_;
+        at_ += n;
+        if (!draws_) {
+            std::promise<Piece> p;
+            work_.push_back(p.get_future());
+            p.set_value({in, in});
+            continue;
+        }
+        work_.push_back(std::async(std::launch::async, [this, in = std::move(in), lead, loud, from] {
+            Morph m;
+            m.like(*like_);
+            m.start(rate_, forFile_);
+            m.jump(from, loud);
+            Piece p;
+            p.sound.resize(in.size());
+            p.beam.resize(in.size() * size_t(over_));
+            for (size_t i = 0; i < in.size(); i += 1024) m.run(&in[i], std::min<size_t>(1024, in.size() - i), &p.beam[i * size_t(over_)], &p.sound[i]);
+            p.sound.erase(p.sound.begin(), p.sound.begin() + long(lead));
+            p.beam.erase(p.beam.begin(), p.beam.begin() + long(lead * size_t(over_)));
+            return p;
+        }));
+    }
+}
+
+size_t Song::read(size_t n, std::vector<Frame>& sound, std::vector<Frame>& beam) {
+    size_t got = 0;
+    while (got < n) {
+        if (used_ == now_.sound.size()) {
+            feed();
+            if (work_.empty()) break;
+            now_ = work_.front().get();
+            work_.pop_front();
+            used_ = 0;
+        }
+        const size_t c = std::min(n - got, now_.sound.size() - used_), o = size_t(over_);
+        sound.insert(sound.end(), now_.sound.begin() + long(used_), now_.sound.begin() + long(used_ + c));
+        beam.insert(beam.end(), now_.beam.begin() + long(used_ * o), now_.beam.begin() + long((used_ + c) * o));
+        used_ += c;
+        got += c;
+    }
+    return got;
+}
+
+bool saveMorph(const std::string& song, Morph& like, const std::string& to, std::string& error) {
+    Song in;
+    if (!in.open(song, &like, true, error)) return false;
     SF_INFO out{};
-    out.samplerate = in.samplerate * k;
+    out.samplerate = in.rate() * in.over();
     out.channels = 2;
     out.format = SF_FORMAT_FLAC | SF_FORMAT_PCM_16;
     SNDFILE* g = out.samplerate <= 655350 ? sf_open(to.c_str(), SFM_WRITE, &out) : nullptr;
-    if (!g) { sf_close(f); error = "can't write that file"; return false; }
-    Morph m;
-    m.amount = like.amount.load(); m.spin = like.spin.load(); m.tilt = like.tilt.load(); m.solid = like.solid.load();
-    m.set(like.path());
-    m.start(in.samplerate, true);
-    constexpr int Chunk = 1024;
-    std::vector<float> buf(size_t(Chunk * in.channels)), flat(size_t(Chunk * k * 2));
-    std::vector<Frame> fr(Chunk), heard(Chunk), beam(size_t(Chunk * k));
+    if (!g) { error = "can't write that file"; return false; }
+    std::vector<Frame> sound, beam;
+    std::vector<float> flat;
     bool ok = true;
-    for (sf_count_t n; ok && (n = sf_readf_float(f, buf.data(), Chunk)) > 0;) {
-        for (size_t i = 0; i < size_t(n); i++) {
-            const float *s = &buf[i * size_t(in.channels)], l = s[0], r = s[in.channels > 1 ? 1 : 0];
-            fr[i] = {std::isfinite(l) ? l : 0.f, std::isfinite(r) ? r : 0.f};
-        }
-        m.run(fr.data(), size_t(n), beam.data(), heard.data());
-        for (size_t i = 0; i < size_t(n * k); i++) flat[2 * i] = beam[i].l, flat[2 * i + 1] = beam[i].r;
-        ok = sf_writef_float(g, flat.data(), n * k) == n * k;
+    while (ok && in.read(4096, sound, beam)) {
+        flat.clear();
+        for (const Frame& f : beam) flat.push_back(f.l), flat.push_back(f.r);
+        ok = sf_writef_float(g, flat.data(), sf_count_t(beam.size())) == sf_count_t(beam.size());
+        sound.clear();
+        beam.clear();
     }
-    sf_close(f);
     ok = sf_close(g) == 0 && ok;
     if (!ok) error = "couldn't write all of it";
     return ok;

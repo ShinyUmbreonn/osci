@@ -1,4 +1,5 @@
 // osci - live XY oscilloscope
+#include "render.h"
 #include "strip.h"
 #include "tracer.h"
 #include "audio.h"
@@ -31,6 +32,7 @@ static void usage() {
          "    --5103n                     look of a Tektronix 5103N\n"
          "    --fullscreen\n"
          "    --shot FILE.png             render offscreen for --seconds N (default 1), save, exit\n"
+         "    --render                    turn the given files into videos in Videos/osci without playing them, exit\n"
          "    --size WxH                  window or shot size\n"
          "    --fps N                     frame rate used by --shot (default 120)\n\n"
          "  Tab panel   F fullscreen   Space hold   P photo   R record video   W wave / XY   V 3D (experimental)   E erase   K keep (storage screen)   G phosphor   T tube\n"
@@ -46,7 +48,7 @@ int main(int argc, char** argv) {
     Panel& panel = scope.panel;
     bool& hold = scope.hold;
     std::string target, shot, setErr, caption;
-    bool hasCaption = false;
+    bool hasCaption = false, renderOnly = false;
     std::vector<std::string> script;
     std::string windowShot;
     size_t scriptAt = 0;
@@ -78,6 +80,7 @@ int main(int argc, char** argv) {
         else if (a == "--5103n") tek = true;
         else if (a == "--fullscreen") full = true;
         else if (a == "--shot") shot = next();
+        else if (a == "--render") renderOnly = true;
         else if (a == "--script") {  // for tests: "wait 1; click 970 618; type hello; key Return; drag 1 2 3 4; shot a.png"
             std::istringstream s(next());
             for (std::string k; std::getline(s, k, ';');) if (size_t at = k.find_first_not_of(' '); at != std::string::npos) script.push_back(k.substr(at));
@@ -120,7 +123,7 @@ int main(int argc, char** argv) {
     st.clamp();
 
     SDL_SetAppMetadata("osci", "0.3.0", "osci");
-    if (!shot.empty()) {
+    if (!shot.empty() || renderOnly) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
 #endif
@@ -133,7 +136,7 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (full) flags |= SDL_WINDOW_FULLSCREEN;
-    if (!shot.empty()) flags |= SDL_WINDOW_HIDDEN;
+    if (!shot.empty() || renderOnly) flags |= SDL_WINDOW_HIDDEN;
     SDL_Window* win = SDL_CreateWindow("osci", winW, winH, flags);
     SDL_GLContext gl = win ? SDL_GL_CreateContext(win) : nullptr;
     if (!gl) { fprintf(stderr, "osci: needs OpenGL 4.1: %s\n", SDL_GetError()); if (shot.empty()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "osci", "osci needs a graphics driver with OpenGL 4.1.", win); return 1; }
@@ -213,6 +216,18 @@ int main(int argc, char** argv) {
         });
     };
 
+    // --- films without playing
+    Render render;
+    bool rendering = false;               // the switch
+    int dropping = 0;                     // what files dropped on the window are for: play, render
+    bool pickToRender = false;            // the open picker's files are to be rendered
+    auto film = [&](const std::vector<std::string>& songs) {
+        if (songs.empty()) return;
+        render.add(songs, st, scope.caption, player.morph);
+        rendering = true;
+        panel.invalidate();
+    };
+
     // The picker answers on another thread, so it hands the list over as an event.
     const Uint32 evFiles = SDL_RegisterEvents(1);
     auto openKind = [&](const SDL_DialogFileFilter* filters, int n) {
@@ -231,6 +246,7 @@ int main(int argc, char** argv) {
         }, reinterpret_cast<void*>(uintptr_t(evFiles)), win, filters, n, nullptr, true);
     };
     auto openDialog = [&] {
+        pickToRender = false;
         static const SDL_DialogFileFilter k[] = {{"Audio", "wav;flac;aiff;aif;ogg;opus;mp3;w64;caf;au"}, {"All files", "*"}};
         openKind(k, 2);
     };
@@ -242,8 +258,10 @@ int main(int argc, char** argv) {
         static const SDL_DialogFileFilter k[] = {{"3D models", "obj;stl"}};
         openKind(k, 1);
     };
-    auto play = [&](std::vector<std::string>& list) {
+    auto play = [&](std::vector<std::string>& list, bool drop = false) {
         openFigures(list);
+        if (drop ? dropping == 1 : pickToRender) film(list), list.clear();
+        pickToRender = false;
         if (!list.empty()) files.swap(list), playTrack(0);
         list.clear();
     };
@@ -276,7 +294,15 @@ int main(int argc, char** argv) {
     }
     panel.toggle("PLAY PATTERN ON SPEAKERS", &sound);
     panel.endRow();
+    auto pickRender = [&] { openDialog(); pickToRender = true; };
     scope.addControls(openDialog, [&] {
+        panel.section("QUICK RENDER");
+        panel.select("DROPPING A FILE", &dropping, {"PLAYS IT", "RENDERS IT"}, [&] {
+            return render.active() ? render.progress() : std::string("videos go to Videos/osci");
+        });
+        panel.toggle("RENDER THIS SONG", &rendering);
+        panel.button("PICK FILES", pickRender);
+        panel.endRow();
         panel.section("A SONG THAT DRAWS");
         panel.button("SONG", openDialog);
         panel.button("PICTURE", openPicture);
@@ -368,6 +394,19 @@ int main(int argc, char** argv) {
 
     openFigures(files);
     if (files.empty() && st.source == 3) st.source = 0;
+    if (renderOnly) {
+        figures();
+        Render r;
+        r.add(files, st, scope.caption, player.morph);
+        std::string text;
+        for (bool more = true; more;) {
+            more = r.active();
+            r.run(1);
+            if (r.active() && !r.progress().empty()) fprintf(stderr, "osci: %s\n", r.progress().c_str()), SDL_Delay(1);
+            while (r.result(text)) printf("%s\n", text.c_str());
+        }
+        return r.failed() || files.empty() ? 1 : 0;
+    }
     if (st.source == 3) {
         if (!playTrack(0) && !shot.empty()) return 1;
         if (startAt > 0) player.seek(startAt);
@@ -401,7 +440,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    bool crosshair = false, stripOn = false;
+    bool crosshair = false, stripOn = false, renderWas = false, heldBefore = false;
     Strip strip;
     auto previous = [&] { player.position() > 3 ? player.seek(0) : (void)playTrack(track + files.size() - 1); };
     strip.back = previous;
@@ -443,6 +482,7 @@ int main(int argc, char** argv) {
                 text = arg;
                 e.type = SDL_EVENT_TEXT_INPUT, e.text.text = text.c_str(), SDL_PushEvent(&e);
             } else if (what == "shot") windowShot = arg;
+            else if (what == "drop") dropped = {arg}, play(dropped, true);
             else if (what == "quit") running = false;
             scriptDue = now() + (what == "wait" || what == "click" || what == "drag" ? atof(arg.c_str()) : .3);
             break;
@@ -480,7 +520,7 @@ int main(int argc, char** argv) {
                 if (e.drop.data) dropped.push_back(e.drop.data);
                 break;
             case SDL_EVENT_DROP_COMPLETE:
-                if (!dropped.empty()) { play(dropped); }
+                if (!dropped.empty()) { play(dropped, true); }
                 break;
             case SDL_EVENT_TEXT_INPUT:
                 if (panel.typing()) panel.type(e.text.text);
@@ -589,8 +629,32 @@ int main(int argc, char** argv) {
             const float edge = Pong::H - Pong::Paddle;
             if (go) scope.gen.paddle = std::clamp(std::clamp(scope.gen.paddle.load(), -edge, edge) + float(go * dt) * 1.9f, -edge, edge);
         }
+        if (renderWas && !render.active()) {  // done: what was playing goes on
+            renderWas = rendering = false;
+            hold = heldBefore;
+            SDL_GL_SetSwapInterval(1);
+            panel.invalidate();
+        }
+        if (rendering && !render.active()) {
+            rendering = false;
+            if (st.source != 3 || files.empty()) pickRender();
+            else film({files[track]});
+        } else if (!rendering && render.active()) render.cancel();
+        if (!renderWas && render.active()) {
+            renderWas = true;
+            heldBefore = hold;
+            SDL_GL_SetSwapInterval(0);        // the screen would hold it up
+            panel.invalidate();
+        }
         simulate(dt);
         scope.draw(0, false);
+        if (renderWas) {
+            hold = true;
+            render.run(.05);
+            const auto a = scope.tube();
+            render.draw(0, a.x, scope.ph - a.y - a.h, a.w, a.h);
+        }
+        for (std::string s; render.result(s);) scope.say(s), panel.invalidate();
         if (tracer.on) { const auto a = scope.tube(); tracer.draw(panel, 0, scope.ph, a.x, a.y, a.w, a.h); }
         // With the panel hidden the strip only appears while the mouse moves.
         stripOn = st.source == 3 && player.isOpen() && (st.panel || strip.held() || t - mouseMoved < 2);
@@ -608,12 +672,14 @@ int main(int argc, char** argv) {
             std::string b = fmt("%.1f kHz", (test ? Generator::Rate : file ? player.beamRate() : audio.rate()) / 1e3) +
                             fmt("   %.0f fps", fps);
             if (auto* msg = scope.message()) b = *msg;
+            if (renderWas && !render.progress().empty()) b = render.progress(), panel.invalidate();
             panel.setStatus(hold ? panel.cased(file ? "PAUSED" : "HOLD") : a, b, ok);
         }
     }
     scope.caption.typing = false;
     if (!fresh) sync.save(st, true), scope.caption.sync();
     scope.stopRecording();
+    render.cancel();
     audio.close();
     SDL_GL_DestroyContext(gl);
     SDL_DestroyWindow(win);

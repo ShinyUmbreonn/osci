@@ -28,6 +28,8 @@ public:
     void move(float dx, float dy);            // in tube widths and heights
     void grow(float steps);
     void sync();                              // call often: stores it once typed, and picks up another copy's
+    Caption copy() const { Caption c = *this; c.tex_ = 0; c.dirty_ = true; c.typing = false; return c; }  // with a texture of its own
+    void drop();                              // gives that back
     bool empty() const { return text_.empty(); }
     unsigned texture();                       // red: text, green: cursor. 0: nothing to show. Needs the GL context
 

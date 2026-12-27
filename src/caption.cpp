@@ -181,3 +181,8 @@ unsigned Caption::texture() {
     dirty_ = false;
     return tex_;
 }
+
+void Caption::drop() {
+    if (tex_) glDeleteTextures(1, &tex_);
+    tex_ = 0;
+}

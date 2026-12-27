@@ -18,11 +18,13 @@ class Recorder {
 public:
     static constexpr int W = 1350, H = 1080, Fps = 60;
     ~Recorder();
-    bool start(int rate, std::string& error);  // needs the GL context, as do push() and stop()
+    // name: of the file, without its ending; empty for the time. Needs the GL context, as do push() and stop().
+    bool start(int rate, std::string& error, const std::string& name = "");
     // Adds the audio of one display frame, and films it if a video frame is due.
     // draw(fbo) paints W x H. False: the recording broke off.
     bool push(const std::vector<Frame>& in, float level, const std::function<void(int)>& draw);
-    void stop();                               // the file is finished in the background
+    void stop(bool keep = true);               // the file is finished in the background
+    bool busy() const { return on_ || finishing_; }
     bool active() const { return on_; }
     int rate() const { return rate_; }
     double time() const { return rate_ ? double(samples_) / rate_ : 0; }
@@ -35,6 +37,8 @@ private:
     Child encoder_;
     uint64_t samples_ = 0, frames_ = 0;
     unsigned fbo_ = 0, tex_ = 0, pbo_[3]{};
+    unsigned yuvFbo_ = 0, yuv_ = 0, toYuv_ = 0, vao_ = 0;
+    std::string why_;                          // it failed
     int due_[3]{};                             // repeats of the frame waiting in each buffer
     int slot_ = 0;
     FILE* audio_ = nullptr;
@@ -44,7 +48,7 @@ private:
     std::condition_variable wake_;
     std::deque<Shot> queue_;
     bool closing_ = false;
-    std::atomic<bool> failed_{false}, done_{false};
+    std::atomic<bool> failed_{false}, done_{false}, finishing_{false};
     void collect(int slot);
     void write();
     void release();
