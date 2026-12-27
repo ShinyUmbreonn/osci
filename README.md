@@ -11,3 +11,5 @@ kinda inspired by sosci? but i dont even own sosci so you can trust me when i sa
 anyway, enough yapping, go enjoy osci you nerds
 
 <img width="1742" height="1438" alt="image" src="https://github.com/user-attachments/assets/1cef5c0e-8d11-4193-9468-d5c957c3af58" />
+
+yes theres a draw feature. its sick honestly
