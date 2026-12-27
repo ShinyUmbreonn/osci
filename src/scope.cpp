@@ -418,7 +418,7 @@ void Scope::addControls(std::function<void()> openFile) {
     auto color = [this](const char* label, int which) {
         panel.color(label, [this, which](float* v) { std::copy_n(which ? shown_.accent : shown_.back, 3, v); },
                     [this, which](const float* v) {
-                        if (st.ui.mode != Theme::Custom) shown_.mode = Theme::Custom, shown_.letters = st.ui.letters, st.ui = shown_;
+                        if (st.ui.mode != Theme::Custom) shown_.mode = Theme::Custom, shown_.letters = st.ui.letters, std::copy_n(st.ui.font, 2, shown_.font), st.ui = shown_;
                         std::copy_n(v, 3, which ? st.ui.accent : st.ui.back);
                         paintTheme();
                     });
@@ -426,17 +426,14 @@ void Scope::addControls(std::function<void()> openFile) {
     color("BACKGROUND", 0);
     color("HIGHLIGHTS", 1);
     panel.section("LABELS");
+    panel.choose("FONT", fontNames, [this] { return themeFont(); }, [this](const std::string& n) { Theme::hash(n, st.ui.font); });
     panel.select("LETTERS", &st.ui.letters, {"Title Case", "Sentence case", "SCREAMING", "its just an oscilloscope"});
     panel.letters = &st.ui.letters;
 
     panel.page(2);  // on view while the text behind the beam is being edited
     panel.section("TEXT", 0);
     Caption::Look& look = caption.look;
-    panel.choose("FONT", [] {
-        std::vector<std::string> v = fontNames();
-        v.insert(v.begin(), "default");
-        return v;
-    }, [&look] { return look.font.empty() ? std::string("default") : look.font; }, [&look](const std::string& n) { look.font = n == "default" ? "" : n; });
+    panel.choose("FONT", fontNames, [&look] { return look.font.empty() ? std::string("default") : look.font; }, [&look](const std::string& n) { look.font = n == "default" ? "" : n; });
     panel.select("STYLE", &look.style, {"BOLD", "REGULAR", "BOLD ITALIC", "ITALIC"});
     panel.color("COLOR", [&look](float* v) { std::copy_n(look.color, 3, v); }, [&look](const float* v) { std::copy_n(v, 3, look.color); });
     panel.knob("BRIGHT", &look.bright, .5f, [&look] { return fmt("%.0f %%", look.bright * 100); });
@@ -451,7 +448,21 @@ void Scope::addControls(std::function<void()> openFile) {
     panel.page(0);
 }
 
+const std::string& Scope::themeFont() {
+    if (!std::equal(fontIs_, fontIs_ + 2, st.ui.font)) {
+        std::copy_n(st.ui.font, 2, fontIs_);
+        fontName_ = "default";
+        for (auto& n : fontNames()) {
+            int h[2];
+            Theme::hash(n, h);
+            if (std::equal(h, h + 2, fontIs_)) { fontName_ = n; break; }
+        }
+    }
+    return fontName_;
+}
+
 void Scope::paintTheme() {
+    panel.setFont(themeFont());
     double back[3] = {.118, .137, .157}, accent[3] = {.95, .80, .48};
     if (st.ui.mode == Theme::Custom) {
         rgbOf(st.ui.back, back);

@@ -114,6 +114,9 @@ private:
     std::string message_, photoPath_;
     double messageUntil_ = 0;
     Theme shown_;           // the panel colours in use, whatever chose them
+    std::string fontName_ = "default";
+    int fontIs_[2] = {0, 0};
+    const std::string& themeFont();
     void paintTheme();
     bool gameWas_ = false, textWas_ = false;
     Frame signalAt(float x, float y) const;  // the input that lands under the mouse

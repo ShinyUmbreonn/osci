@@ -3,7 +3,7 @@ standalone and vst3 for linux, windows and mac. windows and mac are experimental
 **new in 0.2**
 - pong, made out of nothing but the audio. press `7`, move with the mouse or arrow keys
 - text behind the beam, so your recordings can have the song name in them. any font, color, size and tilt
-- themes: click the arrow next to "input". auto follows the beam and filter colors, or pick your own
+- themes: click the arrow next to "input". auto follows the beam and filter colors, or pick your own. fonts too, try the "vector" one
 - it stopped screaming at you (you can turn the screaming back on)
 - you can name your drawings, and knobs show how far theyre turned up
 - the vst3 can be resized from its bottom right corner, for hosts that dont let you (hi musescore)

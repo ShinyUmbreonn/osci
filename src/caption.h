@@ -7,7 +7,7 @@
 
 // A font for cairo's simple text calls that has all of these letters.
 std::string fontFor(const std::string& text, const std::string& wanted = "");
-const std::vector<std::string>& fontNames();  // what is installed, sorted
+const std::vector<std::string>& fontNames();  // "default", "vector" (cairo's own, made of pen strokes), then what is installed
 
 class Caption {
 public:

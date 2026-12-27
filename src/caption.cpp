@@ -111,10 +111,58 @@ void Caption::sync() {
     set(std::string(std::istreambuf_iterator<char>(f), {}));
 }
 
+#if defined(_WIN32)
+static bool covers(const std::string& font, const std::string& text) {
+    auto wide = [](const std::string& s) {
+        std::wstring w(s.size() + 1, 0);
+        w.resize(size_t(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), int(w.size()))));
+        return w;
+    };
+    std::wstring t = wide(text);
+    std::erase_if(t, [](wchar_t c) { return c <= L' ' || (c >= 0xD800 && c < 0xE000); });
+    if (t.empty()) return true;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HFONT f = CreateFontW(-32, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, wide(font).c_str());
+    HGDIOBJ old = SelectObject(dc, f);
+    std::vector<WORD> glyphs(t.size());
+    const bool ok = GetGlyphIndicesW(dc, t.data(), int(t.size()), glyphs.data(), GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR;
+    SelectObject(dc, old);
+    DeleteObject(f);
+    DeleteDC(dc);
+    return !ok || std::find(glyphs.begin(), glyphs.end(), WORD(0xFFFF)) == glyphs.end();
+}
+#elif defined(__APPLE__)
+static bool covers(const std::string& font, const std::string& text) {
+    std::string t = text;
+    std::erase_if(t, [](char c) { return c == '\n' || c == ' '; });
+    CFStringRef name = CFStringCreateWithCString(nullptr, font.c_str(), kCFStringEncodingUTF8), s = CFStringCreateWithCString(nullptr, t.c_str(), kCFStringEncodingUTF8);
+    bool ok = true;
+    if (name && s && CFStringGetLength(s)) {
+        const void *key = kCTFontFamilyNameAttribute, *value = name;
+        CFDictionaryRef d = CFDictionaryCreate(nullptr, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CTFontDescriptorRef q = CTFontDescriptorCreateWithAttributes(d);
+        CTFontRef f = CTFontCreateWithFontDescriptor(q, 32, nullptr);
+        std::vector<UniChar> c(size_t(CFStringGetLength(s)));
+        std::vector<CGGlyph> g(c.size());
+        CFStringGetCharacters(s, CFRangeMake(0, CFIndex(c.size())), c.data());
+        ok = CTFontGetGlyphsForCharacters(f, c.data(), g.data(), CFIndex(c.size()));
+        CFRelease(f);
+        CFRelease(q);
+        CFRelease(d);
+    }
+    if (s) CFRelease(s);
+    if (name) CFRelease(name);
+    return ok;
+}
+#endif
+
 // cairo's simple text calls draw boxes for letters the font lacks, so pick one that has them.
-std::string fontFor(const std::string& s, const std::string& wanted) {
+std::string fontFor(const std::string& s, const std::string& choice) {
+    const bool ascii = std::none_of(s.begin(), s.end(), [](char c) { return c & 0x80; });
+    if (choice == "vector" && ascii) return "@cairo:";
+    const std::string wanted = choice == "vector" || choice == "default" ? "" : choice;
 #if defined(_WIN32) || defined(__APPLE__)
-    if (!wanted.empty()) return wanted;
+    if (!wanted.empty() && covers(wanted, s)) return wanted;
     bool han = false, kana = false, hangul = false;
     for (size_t i = 0; i + 2 < s.size(); i++) {
         auto b = [&](size_t k) { return unsigned(static_cast<unsigned char>(s[i + k])); };
@@ -193,6 +241,7 @@ const std::vector<std::string>& fontNames() {
         auto lower = [](std::string t) { for (char& c : t) if (c >= 'A' && c <= 'Z') c = char(c + 32); return t; };
         std::sort(v.begin(), v.end(), [&](auto& a, auto& b) { return std::pair(lower(a), a) < std::pair(lower(b), b); });
         v.erase(std::unique(v.begin(), v.end()), v.end());
+        v.insert(v.begin(), {"default", "vector"});
         return v;
     }();
     return names;

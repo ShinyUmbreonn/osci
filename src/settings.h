@@ -16,6 +16,14 @@ struct Theme {
     int mode = Stock;
     enum { Title, Sentence, Upper, Lower };
     int letters = Lower;
+    // The panel's font. Settings are numbers, so its name is kept as two hashes; 0: default.
+    int font[2] = {0, 0};
+    static void hash(const std::string& name, int* h) {
+        unsigned a = 2166136261u, b = 5381;
+        for (char c : name) a = (a ^ static_cast<unsigned char>(c)) * 16777619u, b = b * 33 + static_cast<unsigned char>(c);
+        h[0] = int(a % 999983) + 1, h[1] = int(b % 999979) + 1;  // six digits survive being written
+        if (name == "default") h[0] = h[1] = 0;
+    }
     float back[3] = {.585f, .25f, .157f}, accent[3] = {.1135f, .495f, .95f};
 };
 
@@ -50,7 +58,7 @@ struct Settings {
         f("intensity", intensity); f("brightness", bright); f("focus", focus); f("astig", astig); f("rotation", rot); f("persist", persist);
         f("halo", halo); f("scale", scale); f("room", room); f("bend", bend);
         f("time", timeDiv); f("3d", d3); f("depth", depth); f("spin", spin);
-        f("theme", ui.mode); f("letters", ui.letters); f("backHue", ui.back[0]); f("backTint", ui.back[1]); f("backLight", ui.back[2]);
+        f("theme", ui.mode); f("letters", ui.letters); f("fontA", ui.font[0]); f("fontB", ui.font[1]); f("backHue", ui.back[0]); f("backTint", ui.back[1]); f("backLight", ui.back[2]);
         f("accentHue", ui.accent[0]); f("accentTint", ui.accent[1]); f("accentLight", ui.accent[2]);
     }
     void clamp() {

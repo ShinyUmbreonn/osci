@@ -142,10 +142,12 @@ static void round(cairo_t* c, double x, double y, double w, double h, double r) 
     cairo_arc(c, x + r, y + r, r, M_PI, 1.5 * M_PI);
     cairo_close_path(c);
 }
-// align: 0 left, .5 centre, 1 right; shrinks to fit maxW
-static void text(cairo_t* c, const std::string& s, double x, double y, double size, double align, bool bold, double maxW = 1e9) {
+void Panel::text(cairo_t* c, std::string s, double x, double y, double size, double align, bool bold, double maxW) const {
+    if (font_ == "vector")  // knows no signs beyond ASCII
+        for (auto [from, to] : {std::pair{"µ", "u"}, std::pair{"°", ""}})
+            if (size_t at = s.find(from); at != std::string::npos) s.replace(at, 2, to);
     const bool rare = std::any_of(s.begin(), s.end(), [](char k) { return static_cast<unsigned char>(k) >= 0xE0; });  // Japanese and so on
-    cairo_select_font_face(c, rare ? fontFor(s).c_str() : kFont, CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_select_font_face(c, rare || font_ != "default" ? fontFor(s, font_).c_str() : kFont, CAIRO_FONT_SLANT_NORMAL, bold ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(c, size);
     cairo_text_extents_t e;
     cairo_text_extents(c, s.c_str(), &e);

@@ -59,6 +59,7 @@ public:
     bool keyboard = false;                // whether anyone calls type()
     const int* letters = nullptr;         // letter case: Theme::Title and so on
     std::string cased(const std::string&) const;
+    void setFont(const std::string& name) { if (name != font_) font_ = name, dirtyAll_ = true; }  // from fontNames()
     const char* suffix = "";  // small print after the name
     bool close() { return open_ >= 0 && (open_ = -1, dirtyAll_ = true); }  // an open menu
     void hover(float x, float y);
@@ -95,6 +96,9 @@ private:
     int page_ = 0, shown_ = 0;            // being filled, on view
     double tone_[Tones][3];
     void use(Tone t, double a = 1);
+    std::string font_ = "default";
+    // align: 0 left, .5 centre, 1 right; shrinks to fit maxW
+    void text(cairo_t* c, std::string s, double x, double y, double size, double align, bool bold, double maxW = 1e9) const;
     // The colour picker, open while open_ is a Color.
     static constexpr float PickH = 196, SquareH = 128;
     float pick_[3]{};

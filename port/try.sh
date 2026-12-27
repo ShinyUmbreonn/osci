@@ -7,17 +7,19 @@ osci=$1 n=$2 videos=$3 music=$4
   ; click 970 618; type バッドアップル Bad Apple; key Return; shot shot-$n-text.png
   ; click 970 618; click 982 74; click 982 74; click 982 96; click 900 118; type ffaa33; key Return; shot shot-$n-style.png; click 900 74; shot shot-$n-fonts.png; key Escape; key Return
   ; key r; wait 4; key r; wait 6; shot shot-$n-rec.png
-  ; click 982 54; click 980 73; click 900 107; type 402010; shot shot-$n-theme.png; key Return; click 982 54
+  ; click 982 54; click 980 73; click 900 107; type 402010; shot shot-$n-theme.png; key Return; click 982 174; shot shot-$n-vector.png; click 982 54
   ; click 790 143; drag 200 200 400 400; drag 400 200 200 400; click 820 167; type ねこ cat; shot shot-$n-name.png; key Return; wait 1
   ; click 930 167; shot shot-$n-load.png; click 800 190
-  ; key 7; wait 1; drag 300 300 300 180; wait 1; shot shot-$n-pong.png; quit" &
+  ; key 7; wait 1; drag 300 300 300 180; wait 1; shot shot-$n-pong.png
+  ; click 970 618; click 909 213; type Bad Apple; shot shot-$n-latin.png; quit" &
 pid=$!
 i=0
 while kill -0 $pid 2>/dev/null; do
-  i=$((i + 1)); [ $i -gt 120 ] && { kill -9 $pid; echo "FAIL  it hangs"; exit 1; }
+  i=$((i + 1))  # software rendering can be as slow as one frame a second
+  [ $i -gt 420 ] && { kill -9 $pid; echo "FAIL  it hangs"; exit 1; }
   sleep 1
 done
-wait $pid && echo "ok    ends by itself" || { echo "FAIL  ended badly"; exit 1; }
+wait $pid && echo "ok    ends by itself, after $i s" || { echo "FAIL  ended badly"; exit 1; }
 ls -la "$music" "$videos" || true
 [ -n "$(find "$music" -name '*cat.wav' -size +1000k)" ] && echo "ok    saves a named drawing" || { echo "FAIL  no drawing"; exit 1; }
 if command -v ffprobe > /dev/null; then
