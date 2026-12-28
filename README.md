@@ -20,9 +20,11 @@ theres also osci vst(i), in the `vsti` folder. its osci but as an instrument, an
 - **noise drum**: the noise channel of a NES. 16 pitches, 16 volume steps, long or metallic, and it can play a whole drum kit
 - **vital**: basically a fancy panel for [vital](https://vital.audio), with its knobs and graphs as little oscilloscopes
 
-only the vital one NEEDS vital, and it has to be the clap version (`Vital.clap`, its in vital's linux download), the vst alone wont do. put it in `~/.clap` or `/usr/lib/clap`. also its not made by the vital people, dont bug them about it
+only the vital one NEEDS vital, and it has to be the clap version (`Vital.clap`), the vst alone wont do. on linux put it in `~/.clap` or `/usr/lib/clap`, on windows in `C:\Program Files\Common Files\CLAP`, on mac in `~/Library/Audio/Plug-Ins/CLAP`. also its not made by the vital people, dont bug them about it
 
-its linux only and theres no download for it yet, so you gotta build it. you need steinberg's [vst3sdk](https://github.com/steinbergmedia/vst3sdk) (clone it with `--recursive`), nlohmann-json, libepoxy, cairo, freetype, fontconfig and libx11, then
+its on the [releases page](https://github.com/ShinyUmbreonn/osci/releases) for linux, windows and mac. windows and mac are experimental here too
+
+to build it yourself on linux you need steinberg's [vst3sdk](https://github.com/steinbergmedia/vst3sdk) (clone it with `--recursive`), nlohmann-json, libepoxy, cairo, freetype, fontconfig and libx11, then
 
 ```
 make -C vsti install VST3_SDK=/path/to/vst3sdk

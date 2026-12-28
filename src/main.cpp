@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
     }
     st.clamp();
 
-    SDL_SetAppMetadata("osci", "0.4.5", "osci");
+    SDL_SetAppMetadata("osci", "0.5", "osci");
     if (!shot.empty() || renderOnly) {
 #ifdef __linux__
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");

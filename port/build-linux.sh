@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the AppImage and the VST3 inside Debian 12 (as root), for whatever processor it runs on.
+# Builds the AppImage, the VST3 and osci vst(i) inside Debian 12 (as root), for whatever processor it runs on.
 # Old enough for most systems to have a newer C library. VST3_SDK: Steinberg's SDK. Result: out/
 set -e
 cd "$(dirname "$0")/.."
@@ -10,7 +10,7 @@ export DEBIAN_FRONTEND=noninteractive APPIMAGE_EXTRACT_AND_RUN=1
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends g++ make cmake ninja-build pkg-config curl ca-certificates file zip patchelf \
   libpipewire-0.3-dev libsndfile1-dev libcairo2-dev libepoxy-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
-  libxfixes-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libegl-dev libgles-dev libdbus-1-dev libdecor-0-dev \
+  libxfixes-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libegl-dev libgles-dev libdbus-1-dev libdecor-0-dev libfontconfig-dev nlohmann-json3-dev \
   libgl1-mesa-dri libegl-mesa0 libglx-mesa0 xvfb xauth fonts-noto-core > /dev/null
 mkdir -p "$W" out
 if [ ! -e "$W/sdl/lib/libSDL3.a" ]; then
@@ -23,6 +23,9 @@ export PKG_CONFIG_PATH="$W/sdl/lib/pkgconfig"
 make clean
 CXXFLAGS="-O3 -DNDEBUG" make -j"$(nproc)"
 make -j"$(nproc)" vst3 VST3_SDK="$VST3_SDK" > "$W/vst.log" || { tail -40 "$W/vst.log"; exit 1; }
+make -C vsti clean
+make -C vsti -j"$(nproc)" VST3_SDK="$VST3_SDK" > "$W/vsti.log" 2>&1 || { tail -40 "$W/vsti.log"; exit 1; }
+make -C vsti build/builtin_test VST3_SDK="$VST3_SDK" > /dev/null
 
 rm -rf "$W/AppDir"
 make install PREFIX=/usr DESTDIR="$W/AppDir" > /dev/null
@@ -39,13 +42,19 @@ ls "$W/AppDir/usr/lib"
 rm -rf "$W/zip" && mkdir -p "$W/zip/osci" && cp -r build/osci.vst3 LICENSE "$W/zip/osci/" && cp fonts/OFL.txt "$W/zip/osci/Nunito-LICENSE.txt"
 strip --strip-debug "$W"/zip/osci/osci.vst3/Contents/*/osci.so
 rm -f "out/osci-vst3-linux-$A.zip"; O=$PWD/out; (cd "$W/zip" && zip -qr "$O/osci-vst3-linux-$A.zip" osci)
+mkdir -p "$W/zip/osci-vsti" && cp -r vsti/build/oscivsti.vst3 "$W"/zip/osci/*.txt "$W/zip/osci/LICENSE" "$W/zip/osci-vsti/"
+{ printf 'oscivsti.vst3 contains the CLAP headers:\n\n'; cat vsti/third/clap/LICENSE; printf '\nand nlohmann-json:\n\n'; cat /usr/share/doc/nlohmann-json3-dev/copyright; } > "$W/zip/osci-vsti/LIBRARIES.txt"
+strip --strip-debug "$W"/zip/osci-vsti/oscivsti.vst3/Contents/*/oscivsti.so
+rm -f "out/osci-vsti-linux-$A.zip"; (cd "$W/zip" && zip -qr "$O/osci-vsti-linux-$A.zip" osci-vsti)
 
-# Try both, on a software OpenGL.
+# Try all, on a software OpenGL.
 export LIBGL_ALWAYS_SOFTWARE=1 HOME="$W" XDG_CONFIG_HOME="$W/cfg" XDG_RUNTIME_DIR="$W"
 "out/osci-$A.AppImage" --fresh --pattern 1 --size 1000x660 --shot "out/shot-linux-$A.png"
 S=$VST3_SDK
 g++ -std=c++20 -O1 -w -DRELEASE=1 -I"$S" -o "$W/host_test" port/host_test.cpp "$S"/public.sdk/source/common/memorystream.cpp \
   "$S"/pluginterfaces/base/coreiids.cpp "$S"/pluginterfaces/base/funknown.cpp "$S"/public.sdk/source/vst/vstinitiids.cpp "$S"/public.sdk/source/common/commoniids.cpp -lX11 -ldl -pthread
 xvfb-run -a -s "-screen 0 1280x800x24" "$W/host_test" "$W/zip/osci/osci.vst3/Contents/$A-linux/osci.so"
+vsti/build/builtin_test
+xvfb-run -a -s "-screen 0 1280x800x24" "$W/host_test" "$W/zip/osci-vsti/oscivsti.vst3/Contents/$A-linux/oscivsti.so"
 rc=0; timeout 8 xvfb-run -a -s "-screen 0 1280x800x24" "out/osci-$A.AppImage" --fresh --pattern 1 || rc=$?
 [ $rc = 124 ] && echo "ok    the application's window stays up" || { echo "FAIL  the application's window ($rc)"; exit 1; }

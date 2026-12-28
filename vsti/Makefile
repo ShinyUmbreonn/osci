@@ -14,7 +14,8 @@ OBJ = $(SDK:%=build/sdk/%.o) $(CORE:%=build/osci/%.o) build/osci/window_x11.o bu
 EXTRA =
 FLAGS = -O3 -g $(EXTRA) -std=c++20 -fPIC -fvisibility=hidden -DRELEASE=1 -DNDEBUG -I$(VST3_SDK) -Isrc -Ithird -I$(OSCI)/src -I$(OSCI)/vst $$(pkg-config --cflags $(PKGS))
 WARN = -Wall -Wextra -Wno-missing-field-initializers
-SO = build/oscivsti.vst3/Contents/x86_64-linux/oscivsti.so
+ARCH := $(shell uname -m)-linux
+SO = build/oscivsti.vst3/Contents/$(ARCH)/oscivsti.so
 HEAD = $(wildcard src/*.h $(OSCI)/src/*.h $(OSCI)/vst/*.h) Makefile
 
 $(SO): $(OBJ)
@@ -36,7 +37,7 @@ build/%.o: src/%.cpp $(HEAD)
 	$(CXX) $(FLAGS) $(WARN) -c -o $@ $<
 
 install: $(SO)
-	install -Dm755 $(SO) $(VST3_DIR)/oscivsti.vst3/Contents/x86_64-linux/oscivsti.so
+	install -Dm755 $(SO) $(VST3_DIR)/oscivsti.vst3/Contents/$(ARCH)/oscivsti.so
 clean:
 	rm -rf build
 .PHONY: install clean test

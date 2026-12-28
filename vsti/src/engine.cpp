@@ -151,7 +151,7 @@ bool Engine::open(std::string& error) {
         }
     }
     if (!factory) { if (error.empty()) error = "Vital isn't installed (no Vital.clap)"; return false; }
-    host_ = {CLAP_VERSION, this, "oscivsti", "", "", "0.1.0", extension, [](const clap_host*) {}, [](const clap_host*) {},
+    host_ = {CLAP_VERSION, this, "oscivsti", "", "", "0.5", extension, [](const clap_host*) {}, [](const clap_host*) {},
              [](const clap_host* h) { static_cast<Engine*>(h->host_data)->wantsMain_ = true; }};
     p_ = factory->create_plugin(factory, &host_, factory->get_plugin_descriptor(factory, 0)->id);
     if (!p_ || !p_->init(p_)) { p_ = nullptr; error = "Vital didn't start"; return false; }

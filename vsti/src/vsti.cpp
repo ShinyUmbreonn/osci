@@ -641,6 +641,6 @@ private:
 static const FUID kUID(0x6F736369, 0x76737469, 0x5649544C, 0x20261227);
 
 BEGIN_FACTORY_DEF("osci", "", "")
-DEF_CLASS2(INLINE_UID_FROM_FUID(kUID), PClassInfo::kManyInstances, kVstAudioEffectClass, "oscivsti", 0, "Instrument|Synth", "0.1.0",
+DEF_CLASS2(INLINE_UID_FROM_FUID(kUID), PClassInfo::kManyInstances, kVstAudioEffectClass, "oscivsti", 0, "Instrument|Synth", "0.5",
            kVstVersionString, OsciVsti::create)
 END_FACTORY
